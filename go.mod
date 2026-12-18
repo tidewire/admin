@@ -1,4 +1,4 @@
-module sip-server/admin
+module github.com/tidewire/admin
 
 go 1.26
 
