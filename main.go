@@ -7,10 +7,13 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -27,8 +30,11 @@ func env(key, def string) string {
 }
 
 type server struct {
-	db  *DB
-	kam *Kamailio
+	db    *DB
+	kam   *Kamailio
+	tls   *TLSCert
+	ready atomic.Bool  // database reachable and TLS certificate written once
+	setup atomic.Value // string: last error of the startup, until ready
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -91,6 +97,14 @@ func (s *server) saveTable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("table %s saved: %d inserts, %d updates, %d deletes", t.Name, len(ch.Inserts), len(ch.Updates), len(ch.Deletes))
+	if t.Name == "settings" {
+		// recreate a deleted certificate, write a changed one for kamailio
+		if _, err := s.tls.ensure(r.Context()); err != nil {
+			log.Printf("TLS certificate: %v", err)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "warning": "TLS certificate: " + err.Error()})
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -167,23 +181,101 @@ func (s *server) status(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// healthz reports whether admin is ready: the database is reachable and the
+// TLS certificate of kamailio is written. Kamailio waits for this state.
+func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
+	out := map[string]string{"db": "ok", "tls": "ok"}
+	status := http.StatusOK
+	if !s.ready.Load() {
+		msg, _ := s.setup.Load().(string)
+		out["db"], out["tls"] = "starting", "starting"
+		if msg != "" {
+			out["error"] = msg
+		}
+		writeJSON(w, http.StatusServiceUnavailable, out)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := s.db.pool.Ping(ctx); err != nil {
+		out["db"], status = err.Error(), http.StatusServiceUnavailable
+	}
+	if _, err := os.Stat(s.tls.pemPath); err != nil {
+		out["tls"], status = err.Error(), http.StatusServiceUnavailable
+	}
+	writeJSON(w, status, out)
+}
+
+// startup waits for the database and makes sure the TLS certificate exists,
+// retried until it succeeds
+func (s *server) startup() {
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := s.db.pool.Ping(ctx)
+		if err == nil {
+			var c *Certificate
+			if c, err = s.tls.ensure(ctx); err == nil {
+				log.Printf("ready, TLS certificate: %s", c)
+			}
+		}
+		cancel()
+		if err == nil {
+			s.ready.Store(true)
+			return
+		}
+		s.setup.Store(err.Error())
+		log.Printf("not ready: %v (retry in 5s)", err)
+		time.Sleep(5 * time.Second)
+	}
+}
+
+// healthcheck is the docker HEALTHCHECK: GET /healthz of the running admin
+func healthcheck(listen string) int {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "127.0.0.1"
+	}
+	c := &http.Client{Timeout: 3 * time.Second}
+	resp, err := c.Get("http://" + net.JoinHostPort(host, port) + "/healthz")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer resp.Body.Close()
+	var body map[string]string
+	json.NewDecoder(resp.Body).Decode(&body)
+	fmt.Println(resp.Status, body)
+	if resp.StatusCode != http.StatusOK {
+		return 1
+	}
+	return 0
+}
+
 func main() {
 	listen := env("ADMIN_LISTEN", "0.0.0.0:8080")
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		os.Exit(healthcheck(listen))
+	}
 	dbURL := os.Getenv("DBURL")
 	if dbURL == "" {
 		log.Fatal("DBURL not set")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	pool, err := pgxpool.New(ctx, dbURL)
-	cancel()
+	// connects lazily, an unreachable database is retried by startup()
+	pool, err := pgxpool.New(context.Background(), dbURL)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer pool.Close()
 
+	db := &DB{pool: pool}
 	s := &server{
-		db: &DB{pool: pool},
+		db:  db,
+		tls: &TLSCert{db: db, pemPath: env("KAMAILIO_TLS_PEM", "/tls/kamailio.pem")},
 		kam: newKamailio(
 			env("KAMAILIO_RPC_SOCKET", "/var/run/kamailio/kamailio_rpc.sock"),
 			env("DOCKER_SOCKET", "/var/run/docker.sock"),
@@ -193,6 +285,7 @@ func main() {
 	web, _ := fs.Sub(webFS, "web")
 	mux := http.NewServeMux()
 	mux.Handle("GET /", http.FileServerFS(web))
+	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.HandleFunc("GET /api/tables", s.listTables)
 	mux.HandleFunc("GET /api/tables/{table}", s.getTable)
 	mux.HandleFunc("POST /api/tables/{table}/save", s.saveTable)
@@ -201,6 +294,8 @@ func main() {
 	mux.HandleFunc("POST /api/kamailio/rpc", s.rpc)
 	mux.HandleFunc("POST /api/kamailio/reload", s.reload)
 	mux.HandleFunc("POST /api/kamailio/restart", s.restart)
+
+	go s.startup()
 
 	log.Printf("admin listening on %s", listen)
 	log.Fatal(http.ListenAndServe(listen, mux))

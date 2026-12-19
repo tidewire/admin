@@ -362,8 +362,9 @@ async function save() {
     }
   }
   $('btn-save').disabled = true;
+  let result;
   try {
-    await api('POST', `/api/tables/${encodeURIComponent(meta.name)}/save`, changes);
+    result = await api('POST', `/api/tables/${encodeURIComponent(meta.name)}/save`, changes);
   } catch (e) {
     showMessage('Not saved, nothing was written:\n' + e.message);
     updateToolbar();
@@ -373,7 +374,11 @@ async function save() {
   const sr = sel;
   await openTable(name);
   if (sr && rows.length) select(sr.r, sr.c);
-  if (name === 'trunk' || name === 'settings') {
+  if (result.warning) {
+    showMessage('Saved, but: ' + result.warning);
+  } else if (name === 'settings') {
+    showMessage('Saved. A changed tls_certificate takes effect after restarting kamailio, a changed lan_contact after reloading the trunk registrations.', 'info', { label: 'Restart kamailio', run: restart });
+  } else if (name === 'trunk') {
     showMessage('Saved. Trunk registrations are cached by kamailio.', 'info', { label: 'Reload registrations', run: reload });
   } else {
     showMessage('Saved.', 'info');
@@ -435,7 +440,7 @@ async function reload() {
 }
 
 $('btn-reload').onclick = reload;
-$('btn-restart').onclick = async () => {
+async function restart() {
   if (!confirm('Restart the kamailio container? Active calls will be dropped.')) return;
   const b = $('btn-restart');
   b.disabled = true;
@@ -449,7 +454,9 @@ $('btn-restart').onclick = async () => {
   b.disabled = false;
   b.textContent = 'Restart kamailio';
   setTimeout(refreshStatus, 1500);
-};
+}
+
+$('btn-restart').onclick = restart;
 
 // RPC console
 $('btn-console').onclick = () => { $('console').hidden = !$('console').hidden; if (!$('console').hidden) $('rpc-method').focus(); };

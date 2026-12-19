@@ -5,6 +5,7 @@
 Web admin UI (Go) of the [tidewire SIP server](https://github.com/tidewire/sip-server), served on `http://<host>:8080`:
 * spreadsheet-like editor for all tables of the database: edit cells in place, add/delete rows, booleans as checkbox, foreign keys as dropdown. Changes are highlighted and written in one transaction on **Save** (Ctrl+S); a failing constraint writes nothing.
 * **Reload registrations** (`uac.reg_reload`), **Restart kamailio** and an RPC console (e.g. `uac.reg_dump`, `ul.dump`)
+* owner of the TLS certificate of kamailio (see below) and health state for the other containers
 
 Image: `ghcr.io/tidewire/admin` with tags `latest` and `sha-<commit>`.
 
@@ -14,10 +15,28 @@ Image: `ghcr.io/tidewire/admin` with tags `latest` and `sha-<commit>`.
 | `ADMIN_LISTEN` | listen address, default `0.0.0.0:8080` |
 | `DBURL` | `postgres://kamailio:<password>@127.0.0.1:5432/kamailio` |
 | `KAMAILIO_CONTAINER` | container name for restarts through the docker API, default `kamailio` |
+| `KAMAILIO_TLS_PEM` | where the TLS certificate of kamailio is written, default `/tls/kamailio.pem` (volume shared with kamailio) |
 
 It talks to [kamailio](https://github.com/tidewire/kamailio) through the jsonrpcs socket in `/var/run/kamailio` (volume shared with kamailio). Restart terminates kamailio via RPC (`core.kill`) and the container's restart policy starts it again. Optionally mount `/var/run/docker.sock` to restart through the docker API and show the container state; this gives the container root access to the host.
 
 **There is no authentication.** Only expose it in a trusted network, e.g. `ADMIN_LISTEN=127.0.0.1:8080`.
+
+## Settings
+Table `settings` holds one row per setting: `id`, `key` (unique), `format` and `value`. `format` is one of `text`, `number` (integer), `boolean` (`true`/`false`), `pem`, `base64` (binary data) or `pkcs12` (base64 of a DER PKCS#12 container with an empty password). The database checks `number` and `boolean` values, admin checks every `pkcs12` value on **Save** and rejects the whole save if one does not decode or its key does not match the certificate.
+
+## TLS certificate
+The certificate and private key of kamailio are stored in the setting `tls_certificate` (format `pkcs12`). On start, admin waits for the database and creates a self-signed certificate (ECDSA P-256, 10 years, CN = setting `realm`, IP = host of setting `lan_contact`) if the setting does not exist. It then writes certificate, chain and key as PEM to `KAMAILIO_TLS_PEM`. Saving table `settings` does the same, so deleting the row creates a new certificate. Kamailio reads the file only on start: restart kamailio after a change.
+
+Import your own certificate (PEM with certificate, chain and key):
+
+```sh
+openssl pkcs12 -export -in kamailio.pem -passout pass: | base64 | tr -d '\n'
+```
+
+Paste the output as value of `tls_certificate` (line breaks are ignored) or `UPDATE settings SET value = '...' WHERE key = 'tls_certificate'`, then save in admin (writes the file) and restart kamailio. Read it back with `base64 -d | openssl pkcs12 -nodes -passin pass:`.
+
+## Health
+`GET /healthz` returns 200 `{"db":"ok","tls":"ok"}` when the database is reachable and the certificate file is written, otherwise 503. The image has a `HEALTHCHECK` (`admin healthcheck`), so other containers can wait with `depends_on: admin: condition: service_healthy`.
 
 ## Build
 `docker build -t ghcr.io/tidewire/admin .` or locally `go build .`

@@ -11,4 +11,8 @@ LABEL org.opencontainers.image.source="https://github.com/tidewire/admin" \
       org.opencontainers.image.licenses="MIT"
 COPY --from=build /admin /usr/local/bin/admin
 EXPOSE 8080
+# healthy = database reachable and the TLS certificate of kamailio written,
+# kamailio waits for it (depends_on: condition: service_healthy)
+HEALTHCHECK --interval=5s --timeout=3s --start-period=30s --retries=3 \
+    CMD ["/usr/local/bin/admin", "healthcheck"]
 CMD ["/usr/local/bin/admin"]

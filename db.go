@@ -265,7 +265,42 @@ func (d *DB) save(ctx context.Context, t *Table, ch *Changes) error {
 			return err
 		}
 	}
+	if t.Name == "settings" {
+		if err := checkSettings(ctx, tx); err != nil {
+			return err
+		}
+	}
 	return tx.Commit(ctx)
+}
+
+// checkSettings validates the values the database cannot check: every pkcs12
+// setting must decode, so a broken certificate is never stored
+func checkSettings(ctx context.Context, tx pgx.Tx) error {
+	rows, err := tx.Query(ctx, `SELECT key, value FROM settings WHERE format = 'pkcs12' ORDER BY key`)
+	if err != nil {
+		return err
+	}
+	type kv struct{ key, value string }
+	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (kv, error) {
+		var s kv
+		err := r.Scan(&s.key, &s.value)
+		return s, err
+	})
+	if err != nil {
+		return err
+	}
+	for _, s := range list {
+		if _, err := decodePKCS12(s.value); err != nil {
+			return fmt.Errorf("setting %s: invalid PKCS#12: %w", s.key, err)
+		}
+	}
+	return nil
+}
+
+// setting returns format and value of a setting, pgx.ErrNoRows if it does not exist
+func (d *DB) setting(ctx context.Context, key string) (format, value string, err error) {
+	err = d.pool.QueryRow(ctx, `SELECT format, value FROM settings WHERE key = $1`, key).Scan(&format, &value)
+	return
 }
 
 type Option struct {
