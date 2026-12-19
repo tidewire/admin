@@ -30,11 +30,12 @@ func env(key, def string) string {
 }
 
 type server struct {
-	db    *DB
-	kam   *Kamailio
-	tls   *TLSCert
-	ready atomic.Bool  // database reachable and TLS certificate written once
-	setup atomic.Value // string: last error of the startup, until ready
+	db      *DB
+	kam     *Kamailio
+	tls     *TLSCert
+	pending *Pending
+	ready   atomic.Bool  // database reachable and TLS certificate written once
+	setup   atomic.Value // string: last error of the startup, until ready
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -92,6 +93,10 @@ func (s *server) saveTable(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	var before map[string]string
+	if t.Name == "settings" {
+		before = s.settingSnapshot(r.Context())
+	}
 	if err := s.db.save(r.Context(), t, &ch); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, err)
 		return
@@ -99,9 +104,13 @@ func (s *server) saveTable(w http.ResponseWriter, r *http.Request) {
 	log.Printf("table %s saved: %d inserts, %d updates, %d deletes", t.Name, len(ch.Inserts), len(ch.Updates), len(ch.Deletes))
 	if t.Name == "settings" {
 		// recreate a deleted certificate, write a changed one for kamailio
-		if _, err := s.tls.ensure(r.Context()); err != nil {
-			log.Printf("TLS certificate: %v", err)
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "warning": "TLS certificate: " + err.Error()})
+		_, tlsErr := s.tls.ensure(r.Context())
+		if after := s.settingSnapshot(r.Context()); before != nil && after != nil {
+			s.markChangedSettings(before, after)
+		}
+		if tlsErr != nil {
+			log.Printf("TLS certificate: %v", tlsErr)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "warning": "TLS certificate: " + tlsErr.Error()})
 			return
 		}
 	}
@@ -139,11 +148,13 @@ func (s *server) rpc(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) reload(w http.ResponseWriter, r *http.Request) {
+	at := time.Now()
 	if _, err := s.kam.rpc("uac.reg_reload", nil); err != nil {
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
 	log.Print("uac registrations reloaded")
+	s.pending.done(applyReload, at)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -171,6 +182,13 @@ func (s *server) status(w http.ResponseWriter, r *http.Request) {
 		out["rpcError"] = err.Error()
 	} else {
 		out["uptime"] = v
+		var up struct {
+			Uptime float64 `json:"uptime"`
+		}
+		if json.Unmarshal(v, &up) == nil {
+			// changes before the start of kamailio are in use
+			s.pending.started(time.Now().Add(-time.Duration(up.Uptime) * time.Second))
+		}
 		if v, err := s.kam.rpc("core.version", nil); err == nil {
 			out["version"] = v
 		}
@@ -178,6 +196,7 @@ func (s *server) status(w http.ResponseWriter, r *http.Request) {
 			out["registrations"] = v
 		}
 	}
+	out["pending"] = s.pending.list()
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -274,21 +293,37 @@ func main() {
 
 	db := &DB{pool: pool}
 	s := &server{
-		db:  db,
-		tls: &TLSCert{db: db, pemPath: env("KAMAILIO_TLS_PEM", "/tls/kamailio.pem")},
+		db:      db,
+		pending: newPending(),
+		tls:     &TLSCert{db: db, pemPath: env("KAMAILIO_TLS_PEM", "/tls/kamailio.pem")},
 		kam: newKamailio(
 			env("KAMAILIO_RPC_SOCKET", "/var/run/kamailio/kamailio_rpc.sock"),
 			env("DOCKER_SOCKET", "/var/run/docker.sock"),
 			env("KAMAILIO_CONTAINER", "kamailio")),
 	}
 
+	// the PEM file is only written when the certificate changes: if that was
+	// after the start of kamailio, it still uses the old one
+	if fi, err := os.Stat(s.tls.pemPath); err == nil {
+		s.pending.mark(tlsSettingKey, fi.ModTime())
+	}
+	s.tls.written = func(at time.Time) { s.pending.mark(tlsSettingKey, at) }
+
 	web, _ := fs.Sub(webFS, "web")
 	mux := http.NewServeMux()
-	mux.Handle("GET /", http.FileServerFS(web))
+	// embedded files have no modification time: make browsers fetch them
+	// again, so a new version is never mixed with cached old files
+	static := http.FileServerFS(web)
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		static.ServeHTTP(w, r)
+	})
 	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.HandleFunc("GET /api/tables", s.listTables)
 	mux.HandleFunc("GET /api/tables/{table}", s.getTable)
 	mux.HandleFunc("POST /api/tables/{table}/save", s.saveTable)
+	mux.HandleFunc("GET /api/settings", s.getSettings)
+	mux.HandleFunc("POST /api/settings/{key}", s.setSetting)
 	mux.HandleFunc("GET /api/options/{table}/{column}", s.getOptions)
 	mux.HandleFunc("GET /api/kamailio/status", s.status)
 	mux.HandleFunc("POST /api/kamailio/rpc", s.rpc)

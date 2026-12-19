@@ -32,7 +32,8 @@ const hideMessage = () => { $('message').hidden = true; };
 // ----- grid state -----
 // row.vals[i]: string, null (NULL) or undefined (column default, new rows only)
 
-let meta = null;      // {name, readOnly, columns}
+let current = null;   // name of the open table
+let meta = null;      // {name, readOnly, columns} while the grid is shown
 let rows = [];        // [{orig: [...] | null, vals: [...], deleted: bool}]
 let fkOptions = {};   // column index -> [{value, label}]
 let sel = null;       // {r, c}
@@ -62,6 +63,23 @@ function pendingChanges() {
   return { ins, upd, del, total: ins + upd + del };
 }
 
+// ----- views -----
+// views[table] = {title, open(el)} replaces the grid in normal mode. Tables
+// without a view show the grid in both modes, expert mode always the grid.
+
+const views = {};
+let expert = localStorage.getItem('expert') === '1';
+$('expert').checked = expert;
+$('expert').addEventListener('change', (e) => {
+  if (meta && pendingChanges().total && !confirm('Discard unsaved changes of ' + meta.name + '?')) {
+    e.target.checked = expert;
+    return;
+  }
+  expert = e.target.checked;
+  localStorage.setItem('expert', expert ? '1' : '0');
+  if (current) openTable(current);
+});
+
 // ----- table list -----
 
 async function loadTableList() {
@@ -82,7 +100,7 @@ async function loadTableList() {
 
 window.addEventListener('hashchange', () => {
   const name = location.hash.slice(1);
-  if (meta && name === meta.name) return;
+  if (name === current) return;
   if (meta && pendingChanges().total && !confirm('Discard unsaved changes of ' + meta.name + '?')) {
     history.replaceState(null, '', '#' + meta.name);
     return;
@@ -96,6 +114,25 @@ window.addEventListener('beforeunload', (e) => {
 
 async function openTable(name) {
   hideMessage();
+  current = name;
+  const view = !expert && views[name];
+  $('content').classList.toggle('custom', !!view);
+  $('view').hidden = !view;
+  if (view) {
+    meta = null;
+    rows = [];
+    sel = editing = null;
+    for (const a of $('tables').children) a.classList.toggle('active', a.dataset.table === name);
+    $('table-name').textContent = view.title || name;
+    $('changes').textContent = '';
+    $('view').innerHTML = '';
+    try {
+      await view.open($('view'));
+    } catch (e) {
+      showMessage(e.message);
+    }
+    return;
+  }
   try {
     const data = await api('GET', '/api/tables/' + encodeURIComponent(name));
     meta = data.table;
@@ -376,14 +413,14 @@ async function save() {
   if (sr && rows.length) select(sr.r, sr.c);
   if (result.warning) {
     showMessage('Saved, but: ' + result.warning);
-  } else if (name === 'settings') {
-    showMessage('Saved. A changed tls_certificate takes effect after restarting kamailio, a changed lan_contact after reloading the trunk registrations.', 'info', { label: 'Restart kamailio', run: restart });
   } else if (name === 'trunk') {
     showMessage('Saved. Trunk registrations are cached by kamailio.', 'info', { label: 'Reload registrations', run: reload });
   } else {
     showMessage('Saved.', 'info');
     setTimeout(hideMessage, 2500);
   }
+  // a changed setting may need a restart or reload: top right indicator
+  if (name === 'settings') refreshStatus();
 }
 
 $('btn-save').onclick = save;
@@ -420,10 +457,57 @@ async function refreshStatus() {
       parts.push(`<span class="err">RPC: ${esc(s.rpcError)}</span>`);
     }
     el.innerHTML = parts.join(' · ');
+    renderPending(s.pending || []);
   } catch (e) {
     el.innerHTML = `<span class="err">${esc(e.message)}</span>`;
   }
 }
+
+// ----- pending actions (top right) -----
+
+const pendingText = {
+  restart: { title: 'Restart kamailio', why: 'changed, kamailio still uses the old value', run: () => restart() },
+  reload: { title: 'Reload registrations', why: 'changed, trunk registrations still use the old value', run: () => reload() },
+};
+
+function renderPending(list) {
+  const btn = $('btn-pending');
+  const pop = $('pending-pop');
+  btn.hidden = !list.length;
+  btn.classList.toggle('restart', list.some((p) => p.action === 'restart'));
+  $('pending-count').textContent = list.length > 1 ? list.length : '';
+  btn.title = list.map((p) => pendingText[p.action]?.title + ' needed').join(', ');
+  if (!list.length) { closePending(); return; }
+  pop.innerHTML = '<h3>Changes waiting to be applied</h3>';
+  for (const p of list) {
+    const t = pendingText[p.action] || { title: p.action, why: 'changed' };
+    const item = document.createElement('div');
+    item.className = 'pending-item';
+    item.innerHTML = `<div><b>${esc(t.title)}</b><small>${p.keys.map((k) => `<code>${esc(k)}</code>`).join(', ')} ${esc(t.why)} · since ${esc(new Date(p.since).toLocaleString())}</small></div>`;
+    if (t.run) {
+      const b = document.createElement('button');
+      b.textContent = t.title;
+      if (p.action === 'restart') b.className = 'danger';
+      b.onclick = () => { closePending(); t.run(); };
+      item.append(b);
+    }
+    pop.append(item);
+  }
+}
+
+function closePending() {
+  $('pending-pop').hidden = true;
+  $('btn-pending').setAttribute('aria-expanded', 'false');
+}
+
+$('btn-pending').onclick = (e) => {
+  e.stopPropagation();
+  const pop = $('pending-pop');
+  pop.hidden = !pop.hidden;
+  $('btn-pending').setAttribute('aria-expanded', String(!pop.hidden));
+};
+document.addEventListener('click', (e) => { if (!e.target.closest('.pending-wrap')) closePending(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePending(); });
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]);
@@ -483,6 +567,9 @@ for (const id of ['rpc-method', 'rpc-params']) {
   $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') runRpc(); });
 }
 
-loadTableList().catch((e) => showMessage(e.message));
-refreshStatus();
-setInterval(refreshStatus, 10000);
+// start after the views (settings.js) are registered
+window.addEventListener('DOMContentLoaded', () => {
+  loadTableList().catch((e) => showMessage(e.message));
+  refreshStatus();
+  setInterval(refreshStatus, 10000);
+});

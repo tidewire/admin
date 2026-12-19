@@ -297,6 +297,48 @@ func checkSettings(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+// updateSetting writes the value of an existing setting and returns the old
+// value. The database checks number and boolean, checkSettings the pkcs12 values.
+func (d *DB) updateSetting(ctx context.Context, key, value string) (string, error) {
+	tx, err := d.pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	var old string
+	if err := tx.QueryRow(ctx, `SELECT value FROM settings WHERE key = $1 FOR UPDATE`, key).Scan(&old); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", fmt.Errorf("unknown setting %s", key)
+		}
+		return "", err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE settings SET value = $2 WHERE key = $1`, key, value); err != nil {
+		return "", err
+	}
+	if err := checkSettings(ctx, tx); err != nil {
+		return "", err
+	}
+	return old, tx.Commit(ctx)
+}
+
+// settingValues returns all settings as key -> value
+func (d *DB) settingValues(ctx context.Context) (map[string]string, error) {
+	rows, err := d.pool.Query(ctx, `SELECT key, value FROM settings`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	m := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		m[k] = v
+	}
+	return m, rows.Err()
+}
+
 // setting returns format and value of a setting, pgx.ErrNoRows if it does not exist
 func (d *DB) setting(ctx context.Context, key string) (format, value string, err error) {
 	err = d.pool.QueryRow(ctx, `SELECT format, value FROM settings WHERE key = $1`, key).Scan(&format, &value)

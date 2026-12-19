@@ -94,14 +94,20 @@ func decodePKCS12(value string) (*Certificate, error) {
 		return nil, err
 	}
 	c := &Certificate{Key: key, Leaf: leaf, Chain: chain}
-	p, err := c.pem()
-	if err != nil {
-		return nil, err
-	}
-	if _, err := tls.X509KeyPair(p, p); err != nil {
+	if err := c.check(); err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+// check verifies that the private key belongs to the certificate
+func (c *Certificate) check() error {
+	p, err := c.pem()
+	if err != nil {
+		return err
+	}
+	_, err = tls.X509KeyPair(p, p)
+	return err
 }
 
 // pem returns certificate, chain and private key (PKCS#8) as PEM, the format
@@ -127,6 +133,7 @@ func (c *Certificate) String() string {
 type TLSCert struct {
 	db      *DB
 	pemPath string
+	written func(time.Time) // called after the PEM file changed
 	mu      sync.Mutex
 }
 
@@ -163,6 +170,9 @@ func (t *TLSCert) ensure(ctx context.Context) (*Certificate, error) {
 	}
 	if changed {
 		log.Printf("TLS certificate written to %s: %s", t.pemPath, c)
+		if t.written != nil {
+			t.written(time.Now())
+		}
 	}
 	return c, nil
 }
