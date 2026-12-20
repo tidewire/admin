@@ -44,7 +44,7 @@ openssl pkcs12 -export -in kamailio.pem -passout pass: | base64 | tr -d '\n'
 Or upload the PEM / `.p12` file in the card of `tls_certificate`. In expert mode, paste the output as value of `tls_certificate` (line breaks are ignored) or `UPDATE settings SET value = '...' WHERE key = 'tls_certificate'`, then save in admin (writes the file) and restart kamailio. Read it back with `base64 -d | openssl pkcs12 -nodes -passin pass:`.
 
 ## Health
-`GET /healthz` returns 200 `{"db":"ok","tls":"ok"}` when the database is reachable and the certificate file is written, otherwise 503. The image has a `HEALTHCHECK` (`admin healthcheck`), so other containers can wait with `depends_on: admin: condition: service_healthy`.
+`GET /healthz` returns 200 `{"db":"ok","tls":"ok"}` when the database is reachable and the certificate file is written, otherwise 503. The image has a `HEALTHCHECK` (`admin healthcheck`, every 2 s during the first 30 s, then every 30 s), so other containers can wait with `depends_on: admin: condition: service_healthy`.
 
 ## Build
 `docker build -t ghcr.io/tidewire/admin .` or locally `go build .`

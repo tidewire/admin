@@ -13,6 +13,6 @@ COPY --from=build /admin /usr/local/bin/admin
 EXPOSE 8080
 # healthy = database reachable and the TLS certificate of kamailio written,
 # kamailio waits for it (depends_on: condition: service_healthy)
-HEALTHCHECK --interval=5s --timeout=3s --start-period=30s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --start-interval=2s --retries=3 \
     CMD ["/usr/local/bin/admin", "healthcheck"]
 CMD ["/usr/local/bin/admin"]
