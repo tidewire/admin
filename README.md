@@ -11,7 +11,18 @@ Web admin UI (Go) of the [tidewire SIP server](https://github.com/tidewire/sip-s
 * **Reload registrations** (`uac.reg_reload`), **Restart kamailio** and an RPC console (e.g. `uac.reg_dump`, `ul.dump`)
 * owner of the TLS certificate of kamailio (see below) and health state for the other containers
 
-Image: `ghcr.io/tidewire/admin` with tags `latest` and `sha-<commit>`.
+Image: `ghcr.io/tidewire/admin` with tags `latest` and `sha-<commit>`. It is distroless: built on Arch Linux (pinned to a snapshot of the Arch Linux Archive, `ARG ARCH_SNAPSHOT`), the final image is `FROM scratch` with only the static binary, the CA bundle and `/etc/passwd`/`/etc/group`. There is no shell, so `docker exec admin sh` does not work; `admin -h` lists the commands and variables.
+
+It runs **non-root as uid/gid 10060 (`tidewire`)**, the same user as kamailio: admin writes the certificate file (mode 0600) into the shared volume `kamailio-tls` and creates its RPC client socket in `kamailio-run`, and kamailio has to read the one and answer on the other. The image contains `/tls` and `/var/run/kamailio` owned by 10060, so new named volumes get that owner. **Volumes created by an older (root) image keep their root owner**: change it once before starting the new image, e.g.
+
+```sh
+docker compose stop admin kamailio
+for v in kamailio-run kamailio-tls; do
+    docker run --rm -v "sip-server_$v:/v" alpine chown -R 10060:10060 /v
+done
+```
+
+(the volume names have the compose project as prefix, see `docker volume ls`).
 
 ## Environment
 | Variable | Description |
@@ -20,8 +31,10 @@ Image: `ghcr.io/tidewire/admin` with tags `latest` and `sha-<commit>`.
 | `DBURL` | `postgres://kamailio:<password>@127.0.0.1:5432/kamailio` |
 | `KAMAILIO_CONTAINER` | container name for restarts through the docker API, default `kamailio` |
 | `KAMAILIO_TLS_PEM` | where the TLS certificate of kamailio is written, default `/tls/kamailio.pem` (volume shared with kamailio) |
+| `KAMAILIO_RPC_SOCKET` | jsonrpcs socket of kamailio, default `/var/run/kamailio/kamailio_rpc.sock`; admin binds its reply socket in the same directory, so it must be writable for uid 10060 |
+| `DOCKER_SOCKET` | docker API socket, default `/var/run/docker.sock` (optional) |
 
-It talks to [kamailio](https://github.com/tidewire/kamailio) through the jsonrpcs socket in `/var/run/kamailio` (volume shared with kamailio). Restart terminates kamailio via RPC (`core.kill`) and the container's restart policy starts it again. Optionally mount `/var/run/docker.sock` to restart through the docker API and show the container state; this gives the container root access to the host.
+It talks to [kamailio](https://github.com/tidewire/kamailio) through the jsonrpcs socket in `/var/run/kamailio` (volume shared with kamailio). Restart terminates kamailio via RPC (`core.kill`) and the container's restart policy starts it again. Optionally mount `/var/run/docker.sock` to restart through the docker API and show the container state; this gives the container root access to the host. As admin is not root, it also needs the group of the socket: add `group_add: ["<gid>"]` with the gid from `stat -c %g /var/run/docker.sock` on the host (with SELinux also `security_opt: [label=disable]`). Without access admin falls back to `core.kill`.
 
 **There is no authentication.** Only expose it in a trusted network, e.g. `ADMIN_LISTEN=127.0.0.1:8080`.
 
@@ -47,4 +60,4 @@ Or upload the PEM / `.p12` file in the card of `tls_certificate`. In expert mode
 `GET /healthz` returns 200 `{"db":"ok","tls":"ok"}` when the database is reachable and the certificate file is written, otherwise 503. The image has a `HEALTHCHECK` (`admin healthcheck`, every 2 s during the first 30 s, then every 30 s), so other containers can wait with `depends_on: admin: condition: service_healthy`.
 
 ## Build
-`docker build -t ghcr.io/tidewire/admin .` or locally `go build .`
+`docker build -t ghcr.io/tidewire/admin .` (or with another snapshot `--build-arg ARCH_SNAPSHOT=YYYY/MM/DD`; the Go of the snapshot must meet `go.mod`), or locally `go build .`

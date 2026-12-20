@@ -22,6 +22,19 @@ import (
 //go:embed web
 var webFS embed.FS
 
+const usage = `usage: admin              serve the web UI
+       admin healthcheck  GET /healthz of the running admin, exit 0 if healthy
+       admin -h           this help
+
+environment:
+  ADMIN_LISTEN         listen address (default 0.0.0.0:8080)
+  DBURL                postgres://user:password@host:port/db (required)
+  KAMAILIO_RPC_SOCKET  jsonrpcs socket of kamailio (default /var/run/kamailio/kamailio_rpc.sock)
+  KAMAILIO_TLS_PEM     TLS certificate file for kamailio (default /tls/kamailio.pem)
+  KAMAILIO_CONTAINER   container restarted through the docker API (default kamailio)
+  DOCKER_SOCKET        docker API socket, optional (default /var/run/docker.sock)
+`
+
 func env(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -284,8 +297,17 @@ func healthcheck(listen string) int {
 
 func main() {
 	listen := env("ADMIN_LISTEN", "0.0.0.0:8080")
-	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
-		os.Exit(healthcheck(listen))
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "healthcheck":
+			os.Exit(healthcheck(listen))
+		case "-h", "--help", "help":
+			fmt.Print(usage)
+			return
+		default:
+			fmt.Fprintf(os.Stderr, "unknown argument %q\n%s", os.Args[1], usage)
+			os.Exit(2)
+		}
 	}
 	dbURL := os.Getenv("DBURL")
 	if dbURL == "" {

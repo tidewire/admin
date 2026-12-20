@@ -39,7 +39,10 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Smoke test
-        run: docker run --rm "$IMAGE:ci" test -x /usr/local/bin/admin
+        # distroless (FROM scratch): no shell, only the admin binary
+        run: |
+          docker run --rm "$IMAGE:ci" /usr/local/bin/admin -h
+          test "$(docker inspect -f '{{.Config.User}}' "$IMAGE:ci")" = 10060:10060
 
       - name: Image tags
         id: meta
