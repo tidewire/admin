@@ -64,10 +64,12 @@ function pendingChanges() {
 }
 
 // ----- views -----
-// views[table] = {title, open(el)} replaces the grid in normal mode. Tables
-// without a view show the grid in both modes, expert mode always the grid.
+// views[table] = {title, open(el), addLabel?, add?()} replaces the grid in
+// normal mode. Tables without a view show the grid in both modes, expert mode
+// always the grid. hiddenTables are only listed in expert mode.
 
 const views = {};
+const hiddenTables = new Set(['version']);
 let expert = localStorage.getItem('expert') === '1';
 $('expert').checked = expert;
 $('expert').addEventListener('change', (e) => {
@@ -77,30 +79,48 @@ $('expert').addEventListener('change', (e) => {
   }
   expert = e.target.checked;
   localStorage.setItem('expert', expert ? '1' : '0');
-  if (current) openTable(current);
+  renderNav();
+  if (current && !visible(current)) {
+    meta = null; // no confirm for the table that is left
+    current = null;
+    location.hash = defaultTable();
+  } else if (current) openTable(current);
 });
 
 // ----- table list -----
 
-async function loadTableList() {
-  const names = await api('GET', '/api/tables');
+let tableNames = [];
+const visible = (name) => tableNames.includes(name) && (expert || !hiddenTables.has(name));
+const defaultTable = () => (visible('trunk') ? 'trunk' : tableNames.find(visible) || '');
+
+function renderNav() {
   const nav = $('tables');
   nav.innerHTML = '';
-  for (const name of names) {
+  for (const name of tableNames.filter(visible)) {
     const a = document.createElement('a');
     a.href = '#' + name;
     a.textContent = name;
     a.dataset.table = name;
+    a.classList.toggle('active', name === current);
     nav.append(a);
   }
+}
+
+async function loadTableList() {
+  tableNames = await api('GET', '/api/tables');
+  renderNav();
   const wanted = location.hash.slice(1);
-  if (names.includes(wanted)) openTable(wanted);
-  else if (names.length) location.hash = names.includes('trunk') ? 'trunk' : names[0];
+  if (visible(wanted)) openTable(wanted);
+  else if (defaultTable()) location.hash = defaultTable();
 }
 
 window.addEventListener('hashchange', () => {
   const name = location.hash.slice(1);
   if (name === current) return;
+  if (!visible(name)) {
+    history.replaceState(null, '', current ? '#' + current : location.pathname);
+    return;
+  }
   if (meta && pendingChanges().total && !confirm('Discard unsaved changes of ' + meta.name + '?')) {
     history.replaceState(null, '', '#' + meta.name);
     return;
@@ -118,6 +138,11 @@ async function openTable(name) {
   const view = !expert && views[name];
   $('content').classList.toggle('custom', !!view);
   $('view').hidden = !view;
+  $('btn-new').hidden = !(view && view.add);
+  if (view && view.add) {
+    $('btn-new').textContent = '+ ' + view.addLabel;
+    $('btn-new').onclick = view.add;
+  }
   if (view) {
     meta = null;
     rows = [];
@@ -411,13 +436,20 @@ async function save() {
   const sr = sel;
   await openTable(name);
   if (sr && rows.length) select(sr.r, sr.c);
+  afterSave(name, result);
+}
+
+// message after a save of table name (grid or view)
+let hideTimer = null;
+function afterSave(name, result, text = 'Saved.') {
+  clearTimeout(hideTimer);
   if (result.warning) {
-    showMessage('Saved, but: ' + result.warning);
+    showMessage(text + ' But: ' + result.warning);
   } else if (name === 'trunk') {
-    showMessage('Saved. Trunk registrations are cached by kamailio.', 'info', { label: 'Reload registrations', run: reload });
+    showMessage(text + ' Trunk registrations are cached by kamailio.', 'info', { label: 'Reload registrations', run: reload });
   } else {
-    showMessage('Saved.', 'info');
-    setTimeout(hideMessage, 2500);
+    showMessage(text, 'info');
+    hideTimer = setTimeout(hideMessage, 2500);
   }
   // a changed setting may need a restart or reload: top right indicator
   if (name === 'settings') refreshStatus();

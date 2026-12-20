@@ -8,7 +8,6 @@
     restart: 'applied after a kamailio restart',
     reload: 'applied after reloading registrations',
   };
-  const pencil = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
 
   let root = null;
   let list = [];
@@ -59,29 +58,14 @@
   }
 
   function render() {
-    root.innerHTML = '';
-    const grid = document.createElement('div');
-    grid.className = 'cards';
-    for (const s of list) {
-      const card = document.createElement('article');
-      card.className = 'card';
-      card.innerHTML = `
-        <header>
-          <div class="card-title">
-            <h3 title="${esc(s.description)}">${esc(s.label)}</h3>
-            <code>${esc(s.key)}</code>
-          </div>
-          <button class="icon-btn" title="Edit ${esc(s.label)}" aria-label="Edit ${esc(s.label)}">${pencil}</button>
-        </header>
-        <div class="card-value">${valueHtml(s)}</div>
-        <footer>
-          <span class="badge">${esc(s.format)}</span>
-          ${s.apply ? `<span class="hint">${esc(applyHint[s.apply] || s.apply)}</span>` : ''}
-        </footer>`;
-      card.querySelector('button').onclick = () => openEditor(s);
-      grid.append(card);
-    }
-    root.append(grid);
+    renderCards(root, list.map((s) => ({
+      title: s.label,
+      tooltip: s.description,
+      details: valueHtml(s),
+      footer: `<span class="badge">${esc(s.format)}</span>`
+        + (s.apply ? `<span class="hint">${esc(applyHint[s.apply] || s.apply)}</span>` : ''),
+      onEdit: () => openEditor(s),
+    })));
     $('changes').textContent = list.length + ' settings · add or delete settings in expert mode';
   }
 
@@ -105,34 +89,27 @@
   }
 
   function openEditor(s) {
-    const d = $('editor');
-    d.innerHTML = `
-      <form>
-        <header>
-          <div><h3>${esc(s.label)}</h3><code>${esc(s.key)}</code> <span class="badge">${esc(s.format)}</span></div>
-          <button type="button" class="icon-btn close" aria-label="Close">×</button>
-        </header>
-        ${s.description ? `<p class="desc">${esc(s.description)}</p>` : ''}
-        <div class="editor-body"></div>
-        <div class="editor-preview" hidden></div>
-        <div class="editor-error" hidden></div>
-        ${s.apply ? `<p class="desc">The new value is ${esc(applyHint[s.apply])}.</p>` : ''}
-        <footer>
-          <button type="button" class="cancel">Cancel</button>
-          <button type="submit" class="primary apply">Apply</button>
-        </footer>
-      </form>`;
-    const form = d.querySelector('form');
-    const body = d.querySelector('.editor-body');
-    const preview = d.querySelector('.editor-preview');
-    const errEl = d.querySelector('.editor-error');
-    const applyBtn = d.querySelector('.apply');
-
-    const showError = (msg) => { errEl.textContent = msg || ''; errEl.hidden = !msg; };
-    const close = () => d.close();
-    d.querySelector('.close').onclick = close;
-    d.querySelector('.cancel').onclick = close;
-    d.onclick = (e) => { if (e.target === d) close(); };
+    const ov = openOverlay({
+      title: s.label,
+      subtitle: `<code>${esc(s.key)}</code> <span class="badge">${esc(s.format)}</span>`,
+      desc: s.description,
+      note: s.apply ? `The new value is ${applyHint[s.apply]}.` : '',
+      onSubmit: async () => {
+        const req = input();
+        if (!req) throw new Error('Nothing to apply.');
+        return api('POST', `/api/settings/${encodeURIComponent(s.key)}`, req);
+      },
+      onDone: async (res) => {
+        await open(root);
+        if (res.warning) showMessage('Saved, but: ' + res.warning);
+        else {
+          showMessage(`${s.label} saved.`, 'info');
+          setTimeout(hideMessage, 2500);
+        }
+        refreshStatus();
+      },
+    });
+    const { body, preview, applyBtn, showError } = ov;
 
     // input() returns the request body, or null while nothing valid is entered
     let input = () => null;
@@ -240,34 +217,7 @@
         applyBtn.disabled = true;
     }
 
-    form.onsubmit = async (e) => {
-      e.preventDefault();
-      const req = input();
-      if (!req || applyBtn.disabled) return;
-      applyBtn.disabled = true;
-      applyBtn.textContent = 'Applying…';
-      showError('');
-      try {
-        const res = await api('POST', `/api/settings/${encodeURIComponent(s.key)}`, req);
-        close();
-        await open(root);
-        if (res.warning) showMessage('Saved, but: ' + res.warning);
-        else {
-          showMessage(`${s.label} saved.`, 'info');
-          setTimeout(hideMessage, 2500);
-        }
-        refreshStatus();
-      } catch (err) {
-        showError(err.message);
-        applyBtn.disabled = false;
-        applyBtn.textContent = 'Apply';
-      }
-    };
-
-    showError('');
-    d.showModal();
-    const first = body.querySelector('input:not([type=checkbox]):not([type=file]), textarea');
-    if (first) { first.focus(); if (first.select && first.tagName === 'INPUT') first.select(); }
+    ov.show();
   }
 
   views.settings = { title: 'settings', open };
