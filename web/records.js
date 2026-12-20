@@ -362,19 +362,19 @@
 
   // ----- lookups -----
 
-  const trunkOptions = (ctx) => (ctx.trunk || []).map((t) => ({ value: t.id, label: t.name })).sort((a, b) => byText(a.label, b.label));
+  const trunkOptions = (ctx) => (ctx.trunks || []).map((t) => ({ value: t.id, label: t.name })).sort((a, b) => byText(a.label, b.label));
   const groupOptions = (ctx) => (ctx.groups || []).map((g) => ({ value: g.id, label: g.name })).sort((a, b) => byText(a.label, b.label));
-  const trunkName = (ctx, id) => ctx.byId('trunk', id)?.name;
-  const membersOf = (ctx, id) => (ctx.subscriber || []).filter((s) => parsePgArray(s.groups).includes(id));
+  const trunkName = (ctx, id) => ctx.byId('trunks', id)?.name;
+  const membersOf = (ctx, id) => (ctx.subscribers || []).filter((s) => parsePgArray(s.groups).includes(id));
 
   // ----- trunk -----
 
   register({
-    table: 'trunk',
+    table: 'trunks',
     singular: 'trunk',
     plural: 'trunks',
     addLabel: 'Add trunk',
-    needs: ['groups', 'subscriber'],
+    needs: ['groups', 'subscribers'],
     title: (r) => r.name,
     card(r) {
       const badges = [
@@ -393,7 +393,7 @@
     },
     deleteNote(r, ctx) {
       const g = (ctx.groups || []).filter((x) => x.trunk_id === r.id).length;
-      const s = (ctx.subscriber || []).filter((x) => x.trunk_id === r.id).length;
+      const s = (ctx.subscribers || []).filter((x) => x.trunk_id === r.id).length;
       if (!g && !s) return '';
       return `${[g ? plural(g, 'group') : '', s ? plural(s, 'subscriber') : ''].filter(Boolean).join(' and ')} will have no trunk.`;
     },
@@ -442,7 +442,7 @@
     singular: 'group',
     plural: 'groups',
     addLabel: 'Add group',
-    needs: ['trunk', 'subscriber'],
+    needs: ['trunks', 'subscribers'],
     title: (r) => r.name,
     card(r, ctx) {
       const t = r.trunk_id && trunkName(ctx, r.trunk_id);
@@ -475,11 +475,11 @@
   // ----- subscriber -----
 
   register({
-    table: 'subscriber',
+    table: 'subscribers',
     singular: 'subscriber',
     plural: 'subscribers',
     addLabel: 'Add subscriber',
-    needs: ['trunk', 'groups', 'settings'],
+    needs: ['trunks', 'groups', 'settings'],
     title: (r) => r.username,
     card(r, ctx) {
       const t = r.trunk_id && trunkName(ctx, r.trunk_id);

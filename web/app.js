@@ -90,7 +90,7 @@ $('expert').addEventListener('change', (e) => {
 // ----- table list -----
 
 // order of the menu, other tables follow alphabetically
-const tableOrder = ['subscriber', 'trunk', 'groups', 'settings'];
+const tableOrder = ['subscribers', 'trunks', 'groups', 'settings'];
 const orderOf = (name) => (tableOrder.includes(name) ? tableOrder.indexOf(name) : tableOrder.length);
 
 let tableNames = [];
@@ -451,7 +451,7 @@ function afterSave(name, result, text = 'Saved.') {
   clearTimeout(hideTimer);
   if (result.warning) {
     showMessage(text + ' But: ' + result.warning);
-  } else if (name === 'trunk') {
+  } else if (name === 'trunks') {
     showMessage(text + ' Trunk registrations are cached by kamailio.', 'info', { label: 'Reload registrations', run: reload });
   } else {
     showMessage(text, 'info');

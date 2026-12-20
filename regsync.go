@@ -9,7 +9,7 @@ import (
 
 // Trunk registrations are done by kamailio's uac module, which has no event
 // for a successful registration. regSync polls uac.reg_dump and writes the
-// times of a valid registration to trunk.reg_last and trunk.reg_expires.
+// times of a valid registration to trunks.reg_last and trunks.reg_expires.
 
 const (
 	regSyncInterval = 10 * time.Second
@@ -49,7 +49,7 @@ func (d *DB) syncTrunkRegs(ctx context.Context, regs []uacReg, now time.Time) (i
 	n := 0
 	for _, r := range regs {
 		tag, err := d.pool.Exec(ctx, `
-			UPDATE trunk SET reg_last = $3, reg_expires = $4
+			UPDATE trunks SET reg_last = $3, reg_expires = $4
 			WHERE register AND auth_username = $1 AND domain = $2
 			  AND reg_expires IS DISTINCT FROM $4`,
 			r.LUUID, r.RDomain, now.Unix(), r.TimerExpires)
