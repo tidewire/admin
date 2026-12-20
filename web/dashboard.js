@@ -145,7 +145,7 @@
     const r = (a, b) => (b ? a / b : 0);
     set('registered', s.registered, s.subscribers, 'subscribers online', r(s.registered, s.subscribers));
     set('devices', s.devices, null, plural(s.devices, 'registration'), s.devices ? 1 : 0);
-    set('trunks', s.trunksUp, s.trunks, s.trunks - s.trunksUp ? `${s.trunks - s.trunksUp} not up` : 'all up', r(s.trunksUp, s.trunks));
+    set('trunks', s.trunksUp, s.trunks, !s.trunks ? 'none enabled' : s.trunks - s.trunksUp ? `${s.trunks - s.trunksUp} not up` : 'all up', r(s.trunksUp, s.trunks));
     set('calls', s.calls, null, `${s.answered} answered · ${s.calls - s.answered} ringing`, s.calls ? r(s.answered, s.calls) : 0);
     set('relayed', s.relayed, null, `${s.calls - s.relayed} direct / media server`, r(s.relayed, s.calls));
     set('encrypted', s.encrypted, null, s.calls ? Math.round(r(s.encrypted, s.calls) * 100) + '% of calls' : 'SRTP on every leg', r(s.encrypted, s.calls));
