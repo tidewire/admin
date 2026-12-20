@@ -54,6 +54,22 @@
   const regLast = { col: 'reg_last', label: 'Last registration', kind: 'readonly', format: fmtUnix };
   const regExpires = { col: 'reg_expires', label: 'Registration expires', kind: 'readonly', format: fmtExpiry };
 
+  // keepalive (subscribers and trunks): mode per transport and interval
+  const keepaliveModes = () => [
+    { value: 'auto', label: 'Automatic: OPTIONS on UDP, TCP keepalive on TCP/TLS' },
+    { value: 'options', label: 'OPTIONS: SIP OPTIONS on every transport' },
+    { value: 'crlf', label: 'CRLF: double-CRLF ping on TCP/TLS, OPTIONS on UDP' },
+    { value: 'off', label: 'Off: no keepalive' },
+  ];
+  const keepaliveFields = (what) => [
+    { col: 'keepalive_mode', label: 'Keepalive', kind: 'select', wide: true, options: keepaliveModes,
+      help: `3 unanswered OPTIONS or a lost TCP/TLS connection ${what}` },
+    { col: 'keepalive_interval', label: 'Interval (seconds)', kind: 'number', min: 10, max: 3600,
+      showIf: (v) => v.keepalive_mode !== 'off', help: '10 to 3600, default 60' },
+  ];
+  const fmtKeepalive = (r) => (r.keepalive_up === 'true' ? 'reachable' : r.keepalive_up === 'false' ? 'down' : 'unknown')
+    + (r.keepalive_changed ? ' since ' + fmtUnix(r.keepalive_changed) : '');
+
   const byText = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
   const badge = (text, cls = '') => `<span class="badge ${cls}">${esc(text)}</span>`;
@@ -82,6 +98,7 @@
       const c = controls.text({ ...f, type: 'number' }, v, ctx, changed);
       c.input.step = '1';
       if (f.min != null) c.input.min = f.min;
+      if (f.max != null) c.input.max = f.max;
       c.input.classList.add('num');
       return c;
     },
@@ -213,7 +230,7 @@
     readonly(f, v) {
       const el = document.createElement('div');
       el.className = 'readonly-value';
-      el.textContent = f.format ? f.format(v) : v ?? '—';
+      el.textContent = f.format ? f.format(v, f.row) : v ?? '—';
       return { el, readonly: true, get: () => v };
     },
   };
@@ -300,7 +317,7 @@
         for (const f0 of sec.fields) {
           const col = colOf(f0.col);
           if (!col) continue;
-          const f = { nullable: col.nullable, ...f0, column: col };
+          const f = { nullable: col.nullable, ...f0, column: col, row: orig };
           const v = isNew ? literalDefault(col) ?? null : orig[f.col];
           f.ctl = controls[f.kind || 'text'](f, v, ctx, refresh);
           f.required = f.required ?? (!col.nullable && col.default == null);
@@ -381,6 +398,7 @@
         r.enabled !== 'true' ? badge('disabled', 'warn') : '',
         r.register !== 'true' ? badge('no registration') : registered(r) ? badge('registered', 'on') : badge('not registered', 'warn'),
         r.lan === 'true' ? badge('LAN') : '',
+        r.enabled === 'true' && r.keepalive_up === 'false' ? badge('unreachable', 'warn') : '',
         parsePgArray(r.inbound_src).length ? badge('inbound') : '',
       ];
       return {
@@ -431,6 +449,11 @@
         { col: 'inbound_src', label: 'Accepted source networks', kind: 'list', wide: true, placeholder: 'add network, e.g. 198.51.100.0/24', help: 'Calls from these networks ring the members of the groups of this trunk' },
         { col: 'ring_timeout', label: 'Ring timeout (seconds)', kind: 'number', min: 1 },
         { col: 'lan', label: 'Trunk on the LAN', kind: 'switch', help: 'Use the LAN address of kamailio (setting LAN contact) instead of the external IP' },
+      ] },
+      { title: 'Keepalive', fields: [
+        ...keepaliveFields('mark the trunk down: outgoing calls fail at once until it answers again'),
+        { col: 'keepalive_up', label: 'State', kind: 'readonly', format: (v, row) => fmtKeepalive(row),
+          showIf: (v) => v.id != null && v.keepalive_mode !== 'off', help: 'Set by kamailio when it changes' },
       ] },
     ],
   });
@@ -511,6 +534,7 @@
         { ...regLast, showIf: (v) => v.id != null },
         { ...regExpires, showIf: (v) => v.id != null, help: 'End of the last registration of all devices' },
       ] },
+      { title: 'Keepalive', fields: keepaliveFields('unregister the device. A change applies at the next registration of the device') },
     ],
   });
 })();

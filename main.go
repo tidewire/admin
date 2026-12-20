@@ -102,6 +102,14 @@ func (s *server) saveTable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("table %s saved: %d inserts, %d updates, %d deletes", t.Name, len(ch.Inserts), len(ch.Updates), len(ch.Deletes))
+	if t.Name == "trunks" {
+		// keepalives of the trunks: kamailio reads view keepalive_trunks into htable katrunk
+		if _, err := s.kam.rpc("htable.reload", []any{"katrunk"}); err != nil {
+			log.Printf("htable.reload katrunk: %v", err)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "warning": "trunk keepalives not reloaded (htable.reload katrunk): " + err.Error()})
+			return
+		}
+	}
 	if t.Name == "settings" {
 		// recreate a deleted certificate, write a changed one for kamailio
 		_, tlsErr := s.tls.ensure(r.Context())
