@@ -12,7 +12,6 @@
   let lastMsg = 0;        // browser time of the last snapshot
   let ticker = null;
   let filter = '';
-  const open = new Set(); // expanded subscribers
   const prevStats = {};   // call id + side -> {packets, bytes, t}
   const rates = {};       // call id + side -> {pps, kbps}
 
@@ -85,29 +84,26 @@
           <h3>Active calls <span class="count" id="dash-calls-count"></span></h3>
           <div class="calls" id="dash-calls"></div>
         </section>
-        <div class="dash-cols">
-          <section class="dash-sec">
-            <h3>Trunks <span class="count" id="dash-trunks-count"></span></h3>
-            <div class="trunks" id="dash-trunks"></div>
-          </section>
-          <section class="dash-sec">
-            <h3>Subscribers <span class="count" id="dash-subs-count"></span>
-              <input type="search" id="dash-filter" class="dash-filter" placeholder="Filter…" value="${esc(filter)}"></h3>
-            <div class="subs" id="dash-subs"></div>
-          </section>
-        </div>
+        <section class="dash-sec">
+          <h3>Trunks <span class="count" id="dash-trunks-count"></span></h3>
+          <div class="tiles" id="dash-trunks"></div>
+        </section>
+        <section class="dash-sec">
+          <h3>Registered subscribers <span class="count" id="dash-subs-count"></span>
+            <input type="search" id="dash-filter" class="dash-filter" placeholder="Filter…" value="${esc(filter)}"></h3>
+          <div class="tiles" id="dash-subs"></div>
+        </section>
       </div>`;
     const kpis = [
-      ['registered', 'Registered', 'subscribers'],
-      ['devices', 'Devices', 'registrations'],
-      ['trunks', 'Trunks up', 'enabled trunks'],
-      ['calls', 'Active calls', 'answered'],
-      ['relayed', 'via rtpengine', 'media relayed'],
-      ['encrypted', 'Encrypted', 'SRTP on every leg'],
+      ['subscribers', 'Subscribers', 'registered / configured'],
+      ['trunks', 'Trunks', 'available / configured'],
+      ['calls', 'Calls', 'active'],
+      ['relayed', 'Calls via rtpengine', 'media relayed'],
+      ['encrypted', 'Encrypted calls', 'SRTP on every leg'],
     ];
     $('dash-kpis').innerHTML = kpis.map(([k, label, sub]) => `
       <div class="kpi kpi-${k}">
-        <div class="kpi-label">${label}</div>
+        <div class="kpi-label" title="${label}">${label}</div>
         <div class="kpi-value"><span data-kpi="${k}">–</span><small data-kpi-of="${k}"></small></div>
         <div class="kpi-sub" data-kpi-sub="${k}">${sub}</div>
         <div class="kpi-bar"><span data-kpi-bar="${k}"></span></div>
@@ -143,9 +139,9 @@
       root.querySelector(`[data-kpi-bar="${k}"]`).style.width = (ratio == null ? 0 : Math.round(ratio * 100)) + '%';
     };
     const r = (a, b) => (b ? a / b : 0);
-    set('registered', s.registered, s.subscribers, 'subscribers online', r(s.registered, s.subscribers));
-    set('devices', s.devices, null, plural(s.devices, 'registration'), s.devices ? 1 : 0);
-    set('trunks', s.trunksUp, s.trunks, !s.trunks ? 'none enabled' : s.trunks - s.trunksUp ? `${s.trunks - s.trunksUp} not up` : 'all up', r(s.trunksUp, s.trunks));
+    const trunks = data.trunks.length;
+    set('subscribers', s.registered, s.subscribers, `registered · ${plural(s.devices, 'device')}`, r(s.registered, s.subscribers));
+    set('trunks', s.trunksUp, trunks, !trunks ? 'none configured' : trunks - s.trunksUp ? `available · ${trunks - s.trunksUp} not` : 'all available', r(s.trunksUp, trunks));
     set('calls', s.calls, null, `${s.answered} answered · ${s.calls - s.answered} ringing`, s.calls ? r(s.answered, s.calls) : 0);
     set('relayed', s.relayed, null, `${s.calls - s.relayed} direct / media server`, r(s.relayed, s.calls));
     set('encrypted', s.encrypted, null, s.calls ? Math.round(r(s.encrypted, s.calls) * 100) + '% of calls' : 'SRTP on every leg', r(s.encrypted, s.calls));
@@ -310,8 +306,7 @@
   // ----- trunks -----
   function renderTrunks() {
     const el = $('dash-trunks');
-    const enabled = data.trunks.filter((t) => t.enabled).length;
-    $('dash-trunks-count').textContent = data.trunks.length ? `${data.summary.trunksUp}/${enabled} up` : '';
+    $('dash-trunks-count').textContent = data.trunks.length ? `${data.summary.trunksUp}/${data.trunks.length} available` : '';
     if (!data.trunks.length) {
       setHTML(el, `<div class="dash-empty small">${svgIcon('trunk', 22)}<div>No trunks configured</div></div>`);
       return;
@@ -324,7 +319,7 @@
       const regExp = t.reg === 'registered' && t.regExpires
         ? ` · <span data-until="${t.regExpires}"></span>` : '';
       return `
-        <article class="trunk st-${esc(t.status)}">
+        <article class="tile trunk st-${esc(t.status)}">
           <div class="trunk-ring"><span></span></div>
           <div class="trunk-body">
             <div class="trunk-name">${esc(t.name)} <span class="trunk-status">${esc(statusText[t.status] || t.status)}</span></div>
@@ -353,56 +348,53 @@
   }
 
   // ----- subscribers -----
+  // one card per registered subscriber, all of the same size: the first two
+  // devices, further ones in the tooltip of "+n more"
+  function deviceLine(d) {
+    const title = [d.contact, d.received ? 'via ' + d.received : '', d.lastModified ? 'registered ' + new Date(d.lastModified * 1000).toLocaleTimeString() : '']
+      .filter(Boolean).join('\n');
+    return `<div class="dev-line" title="${esc(title)}">
+      <span class="tp tp-${esc(d.transport.toLowerCase())}">${esc(d.transport)}</span>
+      <span class="dev-ua">${esc(d.userAgent || 'unknown device')}</span>
+      <span class="dev-exp"><span data-until="${Math.round((data.time / 1000 + d.expires) / 5) * 5}"></span></span>
+    </div>`;
+  }
+
   function renderSubs() {
     if (!data) return;
     const el = $('dash-subs');
     const s = data.summary;
-    $('dash-subs-count').textContent = s.subscribers ? `${s.registered}/${s.subscribers} online` : '';
-    const list = data.subscribers.filter((x) => !filter
+    $('dash-subs-count').textContent = s.subscribers ? `${s.registered}/${s.subscribers}` : '';
+    const online = data.subscribers.filter((x) => x.devices.length > 0);
+    const list = online.filter((x) => !filter
       || x.username.toLowerCase().includes(filter) || x.number.toLowerCase().includes(filter)
       || x.devices.some((d) => (d.userAgent || '').toLowerCase().includes(filter)));
-    if (!data.subscribers.length) {
-      setHTML(el, `<div class="dash-empty small">${svgIcon('phone', 22)}<div>No subscribers</div></div>`);
+    if (!online.length) {
+      setHTML(el, `<div class="dash-empty small">${svgIcon('phone', 22)}<div>No subscriber registered</div></div>`);
       return;
     }
     if (!list.length) {
       setHTML(el, '<div class="dash-empty small"><div>No match</div></div>');
       return;
     }
-    const sorted = [...list].sort((a, b) => (b.devices.length > 0) - (a.devices.length > 0) || a.username.localeCompare(b.username, undefined, { numeric: true }));
-    const changed = setHTML(el, sorted.map((x) => {
-      const on = x.devices.length > 0;
-      const isOpen = open.has(x.username) && on;
-      const devs = isOpen ? `<div class="devices">${x.devices.map((d) => `
-        <div class="device">
-          <div class="dev-top"><span class="tp tp-${esc(d.transport.toLowerCase())}">${esc(d.transport)}</span><span class="dev-ua">${esc(d.userAgent || 'unknown device')}</span></div>
-          <div class="dev-addr" title="Contact">${esc(d.contact)}</div>
-          ${d.received ? `<div class="dev-addr" title="Source address (NAT)">via ${esc(d.received)}</div>` : ''}
-          <div class="dev-exp">expires in <span data-until="${Math.round((data.time / 1000 + d.expires) / 5) * 5}"></span>${d.lastModified ? ` · registered ${esc(new Date(d.lastModified * 1000).toLocaleTimeString())}` : ''}</div>
-        </div>`).join('')}</div>` : '';
+    const sorted = [...list].sort((a, b) => a.username.localeCompare(b.username, undefined, { numeric: true }));
+    setHTML(el, sorted.map((x) => {
+      const more = x.devices.slice(2);
       return `
-        <article class="sub ${on ? 'on' : 'off'}${x.inCall ? ' incall' : ''}${isOpen ? ' open' : ''}" data-user="${esc(x.username)}" ${on ? 'tabindex="0" role="button" aria-expanded="' + isOpen + '"' : ''}>
+        <article class="tile sub${x.inCall ? ' incall' : ''}" data-user="${esc(x.username)}">
           <div class="sub-row">
             <span class="sub-dot"></span>
-            <div class="sub-name"><b>${esc(x.username)}</b>${x.number ? `<small>${esc(x.number)}</small>` : ''}</div>
+            <div class="sub-name"><b>${esc(x.username)}</b>${x.number && x.number !== x.username ? `<small>${esc(x.number)}</small>` : ''}</div>
             ${x.inCall ? `<span class="sub-call" title="in a call">${svgIcon('phone', 12)}</span>` : ''}
             ${x.deviceType === 'Unify' ? '<span class="tb">Unify</span>' : ''}
-            <span class="sub-devs">${on ? plural(x.devices.length, 'device') : 'offline'}</span>
+            <span class="sub-devs">${plural(x.devices.length, 'device')}</span>
           </div>
-          ${devs}
+          <div class="dev-lines">
+            ${x.devices.slice(0, 2).map(deviceLine).join('')}
+            ${more.length ? `<div class="dev-more" title="${esc(more.map((d) => `${d.transport} ${d.userAgent || 'unknown device'} · ${d.contact}`).join('\n'))}">+${more.length} more</div>` : ''}
+          </div>
         </article>`;
     }).join(''));
-    if (!changed) return;
-    for (const card of el.querySelectorAll('.sub.on')) {
-      const toggle = () => {
-        const u = card.dataset.user;
-        if (open.has(u)) open.delete(u); else open.add(u);
-        renderSubs();
-        tick();
-      };
-      card.querySelector('.sub-row').onclick = toggle;
-      card.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } };
-    }
   }
 
   // ----- clock -----
