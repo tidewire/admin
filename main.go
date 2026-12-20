@@ -35,6 +35,9 @@ environment:
   DOCKER_SOCKET        docker API socket, optional (default /var/run/docker.sock)
   RTPENGINE_NG         ng control address of rtpengine for the media counters of
                        the live dashboard, empty = off (default 127.0.0.1:22222)
+  SIPLOG_HEP           UDP address for the HEPv3 mirror of kamailio (siptrace), the
+                       SIP messages of the "Logging" page, empty = off
+                       (default 127.0.0.1:9060)
 `
 
 func env(key, def string) string {
@@ -51,8 +54,11 @@ type server struct {
 	pending *Pending
 	rtp     *RTPEngine
 	live    *liveHub
-	ready   atomic.Bool  // database reachable and TLS certificate written once
-	setup   atomic.Value // string: last error of the startup, until ready
+	siplog  *sipLog
+	// HEP listen address of the SIP message log, empty = off
+	siplogAddr string
+	ready      atomic.Bool  // database reachable and TLS certificate written once
+	setup      atomic.Value // string: last error of the startup, until ready
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -343,6 +349,17 @@ func main() {
 	s.rtp = newRTPEngine(rtpAddr)
 	s.live = newLiveHub(s)
 
+	s.siplog = newSipLog()
+	s.siplogAddr = "127.0.0.1:9060"
+	if v, ok := os.LookupEnv("SIPLOG_HEP"); ok {
+		s.siplogAddr = v
+	}
+	if s.siplogAddr != "" {
+		socks := newKamSockets()
+		go socks.refresh(s.kam)
+		go s.siplog.listen(s.siplogAddr, socks)
+	}
+
 	// the PEM file is only written when the certificate changes: if that was
 	// after the start of kamailio, it still uses the old one
 	if fi, err := os.Stat(s.tls.pemPath); err == nil {
@@ -372,6 +389,8 @@ func main() {
 	mux.HandleFunc("POST /api/kamailio/restart", s.restart)
 	mux.HandleFunc("GET /api/live", s.getLive)
 	mux.HandleFunc("GET /api/live/stream", s.liveStream)
+	mux.HandleFunc("GET /api/siplog/stream", s.siplogStream)
+	mux.HandleFunc("GET /api/siplog/{id}", s.getSipMsg)
 
 	go s.startup()
 	go s.regSync()

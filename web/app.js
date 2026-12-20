@@ -67,11 +67,14 @@ function pendingChanges() {
 // views[table] = {title, open(el), close?(), addLabel?, add?()} replaces the
 // grid in normal mode. Tables without a view show the grid in both modes,
 // expert mode always the grid. hiddenTables are only listed in expert mode.
-// The live dashboard (dashboard.js) is no table: it is listed first and shown
-// in both modes.
+// The live pages, dashboard (dashboard.js) and SIP message log (logging.js),
+// are no tables: they are listed first and shown in both modes.
 
 const views = {};
 const DASHBOARD = 'dashboard';
+const LOGGING = 'logging';
+const livePages = [[DASHBOARD, 'Dashboard'], [LOGGING, 'Logging']];
+const isLive = (name) => livePages.some(([n]) => n === name);
 let openView = null; // view shown, closed when another page opens
 const hiddenTables = new Set(['version']);
 let expert = localStorage.getItem('expert') === '1';
@@ -98,19 +101,21 @@ const tableOrder = ['subscribers', 'trunks', 'groups', 'settings'];
 const orderOf = (name) => (tableOrder.includes(name) ? tableOrder.indexOf(name) : tableOrder.length);
 
 let tableNames = [];
-const visible = (name) => name === DASHBOARD || (tableNames.includes(name) && (expert || !hiddenTables.has(name)));
+const visible = (name) => isLive(name) || (tableNames.includes(name) && (expert || !hiddenTables.has(name)));
 const defaultTable = () => DASHBOARD;
 
 function renderNav() {
   const nav = $('tables');
   nav.innerHTML = '';
-  const dash = document.createElement('a');
-  dash.href = '#' + DASHBOARD;
-  dash.className = 'nav-dash';
-  dash.innerHTML = '<span class="nav-live"></span>Dashboard';
-  dash.dataset.table = DASHBOARD;
-  dash.classList.toggle('active', current === DASHBOARD);
-  nav.append(dash);
+  for (const [name, label] of livePages) {
+    const a = document.createElement('a');
+    a.href = '#' + name;
+    a.className = 'nav-dash';
+    a.innerHTML = '<span class="nav-live"></span>' + label;
+    a.dataset.table = name;
+    a.classList.toggle('active', current === name);
+    nav.append(a);
+  }
   const sep = document.createElement('div');
   sep.className = 'nav-sep';
   sep.textContent = 'Tables';
@@ -126,9 +131,20 @@ function renderNav() {
 }
 
 async function loadTableList() {
-  tableNames = (await api('GET', '/api/tables'))
-    .sort((a, b) => orderOf(a) - orderOf(b) || a.localeCompare(b));
+  let err = null;
+  try {
+    tableNames = (await api('GET', '/api/tables'))
+      .sort((a, b) => orderOf(a) - orderOf(b) || a.localeCompare(b));
+  } catch (e) {
+    err = e; // the live pages work without the database
+  }
   renderNav();
+  if (err) {
+    const wanted = location.hash.slice(1);
+    if (isLive(wanted)) openTable(wanted);
+    else location.hash = defaultTable();
+    throw err;
+  }
   const wanted = location.hash.slice(1);
   if (visible(wanted)) openTable(wanted);
   else if (defaultTable()) location.hash = defaultTable();
@@ -157,10 +173,11 @@ async function openTable(name) {
   if ($('editor').open) $('editor').close(); // overlay of the table that is left
   current = name;
   if (openView && openView.close) openView.close();
-  const view = name === DASHBOARD ? views[DASHBOARD] : !expert && views[name];
+  const view = isLive(name) ? views[name] : !expert && views[name];
   openView = view || null;
   $('content').classList.toggle('custom', !!view);
-  $('content').classList.toggle('dash', name === DASHBOARD);
+  $('content').classList.toggle('dash', isLive(name));
+  $('content').classList.toggle('logging', name === LOGGING);
   $('view').hidden = !view;
   $('btn-new').hidden = !(view && view.add);
   if (view && view.add) {
