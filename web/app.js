@@ -89,9 +89,13 @@ $('expert').addEventListener('change', (e) => {
 
 // ----- table list -----
 
+// order of the menu, other tables follow alphabetically
+const tableOrder = ['subscriber', 'trunk', 'groups', 'settings'];
+const orderOf = (name) => (tableOrder.includes(name) ? tableOrder.indexOf(name) : tableOrder.length);
+
 let tableNames = [];
 const visible = (name) => tableNames.includes(name) && (expert || !hiddenTables.has(name));
-const defaultTable = () => (visible('trunk') ? 'trunk' : tableNames.find(visible) || '');
+const defaultTable = () => tableNames.find(visible) || '';
 
 function renderNav() {
   const nav = $('tables');
@@ -107,7 +111,8 @@ function renderNav() {
 }
 
 async function loadTableList() {
-  tableNames = await api('GET', '/api/tables');
+  tableNames = (await api('GET', '/api/tables'))
+    .sort((a, b) => orderOf(a) - orderOf(b) || a.localeCompare(b));
   renderNav();
   const wanted = location.hash.slice(1);
   if (visible(wanted)) openTable(wanted);
@@ -134,6 +139,7 @@ window.addEventListener('beforeunload', (e) => {
 
 async function openTable(name) {
   hideMessage();
+  if ($('editor').open) $('editor').close(); // overlay of the table that is left
   current = name;
   const view = !expert && views[name];
   $('content').classList.toggle('custom', !!view);

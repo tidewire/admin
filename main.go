@@ -331,6 +331,7 @@ func main() {
 	mux.HandleFunc("POST /api/kamailio/restart", s.restart)
 
 	go s.startup()
+	go s.regSync()
 
 	log.Printf("admin listening on %s", listen)
 	log.Fatal(http.ListenAndServe(listen, mux))

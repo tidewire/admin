@@ -34,6 +34,26 @@
     return undefined;
   }
 
+  // unix time as local date and time with the distance to now
+  function relTime(sec) {
+    const a = Math.abs(sec);
+    const [n, u] = a < 60 ? [a, 's'] : a < 3600 ? [Math.round(a / 60), 'min'] : a < 86400 ? [Math.round(a / 3600), 'h'] : [Math.round(a / 86400), 'd'];
+    return sec < 0 ? `${n} ${u} ago` : `in ${n} ${u}`;
+  }
+  const fmtUnix = (v) => {
+    if (v == null || v === '') return 'never';
+    const d = Math.round(+v - Date.now() / 1000);
+    return `${new Date(v * 1000).toLocaleString()} (${relTime(d)})`;
+  };
+  const fmtExpiry = (v) => {
+    if (v == null || v === '') return 'not registered';
+    const d = Math.round(+v - Date.now() / 1000);
+    return `${new Date(v * 1000).toLocaleString()} (${d < 0 ? 'expired ' + relTime(d) : relTime(d)})`;
+  };
+  const registered = (r) => r.reg_expires != null && +r.reg_expires > Date.now() / 1000;
+  const regLast = { col: 'reg_last', label: 'Last registration', kind: 'readonly', format: fmtUnix };
+  const regExpires = { col: 'reg_expires', label: 'Registration expires', kind: 'readonly', format: fmtExpiry };
+
   const byText = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
   const badge = (text, cls = '') => `<span class="badge ${cls}">${esc(text)}</span>`;
@@ -193,7 +213,7 @@
     readonly(f, v) {
       const el = document.createElement('div');
       el.className = 'readonly-value';
-      el.textContent = v ?? '—';
+      el.textContent = f.format ? f.format(v) : v ?? '—';
       return { el, readonly: true, get: () => v };
     },
   };
@@ -359,7 +379,7 @@
     card(r) {
       const badges = [
         r.enabled !== 'true' ? badge('disabled', 'warn') : '',
-        r.register === 'true' ? badge('registers', 'on') : badge('no registration'),
+        r.register !== 'true' ? badge('no registration') : registered(r) ? badge('registered', 'on') : badge('not registered', 'warn'),
         r.lan === 'true' ? badge('LAN') : '',
         parsePgArray(r.inbound_src).length ? badge('inbound') : '',
       ];
@@ -399,6 +419,8 @@
       { title: 'Registration', fields: [
         { col: 'register', label: 'Register at the provider', kind: 'switch', help: 'Kamailio registers this trunk (needs username and password)' },
         { col: 'expires', label: 'Expires (seconds)', kind: 'number', min: 1, showIf: (v) => v.register === 'true' },
+        { ...regLast, showIf: (v) => v.register === 'true' && v.id != null, help: 'Seen by admin within 10 s' },
+        { ...regExpires, showIf: (v) => v.register === 'true' && v.id != null },
       ] },
       { title: 'Outgoing numbers', fields: [
         { col: 'strip', label: 'Strip digits', kind: 'number', min: 0, help: 'Leading digits removed from the dialled number' },
@@ -465,7 +487,8 @@
       return {
         details: (r.number ? `<div class="text">${esc(r.number)}</div>` : '<div class="unset">no number</div>')
           + `<div class="sub">${t ? 'calls out via ' + esc(t) : 'no outgoing calls'}</div>`,
-        footer: groups.map((g) => badge(g, 'on plain')).join('') + (r.device_type && r.device_type !== 'Generic' ? badge(r.device_type) : ''),
+        footer: (registered(r) ? badge('registered', 'on') : badge('offline'))
+          + groups.map((g) => badge(g, 'on plain')).join('') + (r.device_type && r.device_type !== 'Generic' ? badge(r.device_type) : ''),
       };
     },
     sections: [
@@ -485,6 +508,8 @@
         { col: 'max_contacts', label: 'Max. parallel registrations', kind: 'number', min: 1,
           placeholder: (ctx) => 'default: ' + (ctx.setting('max_contacts') ?? '1'), help: 'Empty = setting Max. contacts' },
         { col: 'device_type', label: 'Device type', kind: 'readonly', help: 'Detected at the last registration' },
+        { ...regLast, showIf: (v) => v.id != null },
+        { ...regExpires, showIf: (v) => v.id != null, help: 'End of the last registration of all devices' },
       ] },
     ],
   });
