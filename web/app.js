@@ -64,11 +64,15 @@ function pendingChanges() {
 }
 
 // ----- views -----
-// views[table] = {title, open(el), addLabel?, add?()} replaces the grid in
-// normal mode. Tables without a view show the grid in both modes, expert mode
-// always the grid. hiddenTables are only listed in expert mode.
+// views[table] = {title, open(el), close?(), addLabel?, add?()} replaces the
+// grid in normal mode. Tables without a view show the grid in both modes,
+// expert mode always the grid. hiddenTables are only listed in expert mode.
+// The live dashboard (dashboard.js) is no table: it is listed first and shown
+// in both modes.
 
 const views = {};
+const DASHBOARD = 'dashboard';
+let openView = null; // view shown, closed when another page opens
 const hiddenTables = new Set(['version']);
 let expert = localStorage.getItem('expert') === '1';
 $('expert').checked = expert;
@@ -94,12 +98,23 @@ const tableOrder = ['subscribers', 'trunks', 'groups', 'settings'];
 const orderOf = (name) => (tableOrder.includes(name) ? tableOrder.indexOf(name) : tableOrder.length);
 
 let tableNames = [];
-const visible = (name) => tableNames.includes(name) && (expert || !hiddenTables.has(name));
-const defaultTable = () => tableNames.find(visible) || '';
+const visible = (name) => name === DASHBOARD || (tableNames.includes(name) && (expert || !hiddenTables.has(name)));
+const defaultTable = () => DASHBOARD;
 
 function renderNav() {
   const nav = $('tables');
   nav.innerHTML = '';
+  const dash = document.createElement('a');
+  dash.href = '#' + DASHBOARD;
+  dash.className = 'nav-dash';
+  dash.innerHTML = '<span class="nav-live"></span>Dashboard';
+  dash.dataset.table = DASHBOARD;
+  dash.classList.toggle('active', current === DASHBOARD);
+  nav.append(dash);
+  const sep = document.createElement('div');
+  sep.className = 'nav-sep';
+  sep.textContent = 'Tables';
+  nav.append(sep);
   for (const name of tableNames.filter(visible)) {
     const a = document.createElement('a');
     a.href = '#' + name;
@@ -141,8 +156,11 @@ async function openTable(name) {
   hideMessage();
   if ($('editor').open) $('editor').close(); // overlay of the table that is left
   current = name;
-  const view = !expert && views[name];
+  if (openView && openView.close) openView.close();
+  const view = name === DASHBOARD ? views[DASHBOARD] : !expert && views[name];
+  openView = view || null;
   $('content').classList.toggle('custom', !!view);
+  $('content').classList.toggle('dash', name === DASHBOARD);
   $('view').hidden = !view;
   $('btn-new').hidden = !(view && view.add);
   if (view && view.add) {

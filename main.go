@@ -33,6 +33,8 @@ environment:
   KAMAILIO_TLS_PEM     TLS certificate file for kamailio (default /tls/kamailio.pem)
   KAMAILIO_CONTAINER   container restarted through the docker API (default kamailio)
   DOCKER_SOCKET        docker API socket, optional (default /var/run/docker.sock)
+  RTPENGINE_NG         ng control address of rtpengine for the media counters of
+                       the live dashboard, empty = off (default 127.0.0.1:22222)
 `
 
 func env(key, def string) string {
@@ -47,6 +49,8 @@ type server struct {
 	kam     *Kamailio
 	tls     *TLSCert
 	pending *Pending
+	rtp     *RTPEngine
+	live    *liveHub
 	ready   atomic.Bool  // database reachable and TLS certificate written once
 	setup   atomic.Value // string: last error of the startup, until ready
 }
@@ -332,6 +336,13 @@ func main() {
 			env("KAMAILIO_CONTAINER", "kamailio")),
 	}
 
+	rtpAddr := "127.0.0.1:22222"
+	if v, ok := os.LookupEnv("RTPENGINE_NG"); ok {
+		rtpAddr = v
+	}
+	s.rtp = newRTPEngine(rtpAddr)
+	s.live = newLiveHub(s)
+
 	// the PEM file is only written when the certificate changes: if that was
 	// after the start of kamailio, it still uses the old one
 	if fi, err := os.Stat(s.tls.pemPath); err == nil {
@@ -359,6 +370,8 @@ func main() {
 	mux.HandleFunc("POST /api/kamailio/rpc", s.rpc)
 	mux.HandleFunc("POST /api/kamailio/reload", s.reload)
 	mux.HandleFunc("POST /api/kamailio/restart", s.restart)
+	mux.HandleFunc("GET /api/live", s.getLive)
+	mux.HandleFunc("GET /api/live/stream", s.liveStream)
 
 	go s.startup()
 	go s.regSync()
