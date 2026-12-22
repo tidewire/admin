@@ -41,6 +41,8 @@
 
   function valueHtml(s) {
     if (s.error) return `<div class="card-error">invalid: ${esc(s.error)}</div>`;
+    const opt = s.options && s.options.find((o) => o.value === s.value);
+    if (opt) return `<span class="pill ${opt.value === 'off' ? 'off' : 'on'}" title="${esc(opt.help)}">${esc(opt.label)}</span>`;
     switch (s.format) {
       case 'boolean':
         return `<span class="pill ${s.value === 'true' ? 'on' : 'off'}">${s.value === 'true' ? 'on' : 'off'}</span>`;
@@ -62,7 +64,7 @@
       title: s.label,
       tooltip: s.description,
       details: valueHtml(s),
-      footer: `<span class="badge">${esc(s.format)}</span>`
+      footer: `<span class="badge">${s.options ? 'choice' : esc(s.format)}</span>`
         + (s.apply ? `<span class="hint">${esc(applyHint[s.apply] || s.apply)}</span>` : ''),
       onEdit: () => openEditor(s),
     })));
@@ -91,7 +93,7 @@
   function openEditor(s) {
     const ov = openOverlay({
       title: s.label,
-      subtitle: `<code>${esc(s.key)}</code> <span class="badge">${esc(s.format)}</span>`,
+      subtitle: `<code>${esc(s.key)}</code> <span class="badge">${s.options ? 'choice' : esc(s.format)}</span>`,
       desc: s.description,
       note: s.apply ? `The new value is ${applyHint[s.apply]}.` : '',
       onSubmit: async () => {
@@ -114,7 +116,16 @@
     // input() returns the request body, or null while nothing valid is entered
     let input = () => null;
 
-    switch (s.format) {
+    switch (s.options ? 'options' : s.format) {
+      case 'options': {
+        const cur = s.options.some((o) => o.value === s.value) ? s.value : s.options[0].value;
+        body.innerHTML = `<div class="choices" role="radiogroup" aria-label="${esc(s.label)}">${s.options.map((o) => `
+          <label class="choice"><input type="radio" name="option" value="${esc(o.value)}" ${o.value === cur ? 'checked' : ''}>
+            <span><b>${esc(o.label)}</b><small>${esc(o.help)}</small>
+            ${o.warning ? `<small class="choice-warn">${esc(o.warning)}</small>` : ''}</span></label>`).join('')}</div>`;
+        input = () => ({ value: body.querySelector('input[name=option]:checked').value });
+        break;
+      }
       case 'boolean': {
         body.innerHTML = `<label class="switch big"><input type="checkbox" ${s.value === 'true' ? 'checked' : ''}>
           <span class="switch-track"><span class="switch-thumb"></span></span><span class="state"></span></label>`;

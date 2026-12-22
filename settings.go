@@ -33,18 +33,52 @@ const (
 type settingDef struct {
 	Label       string
 	Description string
-	Apply       string // "", applyRestart or applyReload
+	Apply       string          // "", applyRestart or applyReload
+	Options     []settingOption // allowed values, empty: every value of the format
+}
+
+// settingOption is one value of a setting with a fixed set of values, the
+// first one is the default
+type settingOption struct {
+	Value   string `json:"value"`
+	Label   string `json:"label"`
+	Help    string `json:"help"`
+	Warning string `json:"warning,omitempty"` // shown while the option is selected
+}
+
+// checkOption returns the stored form of value, or an error if the setting has
+// a fixed set of values and value is not one of them
+func checkOption(key, value string) (string, error) {
+	opts := settingDefs[key].Options
+	if len(opts) == 0 {
+		return value, nil
+	}
+	v := strings.TrimSpace(value)
+	names := make([]string, len(opts))
+	for i, o := range opts {
+		if o.Value == v {
+			return v, nil
+		}
+		names[i] = o.Value
+	}
+	return "", fmt.Errorf("%q is not one of %s", value, strings.Join(names, ", "))
 }
 
 // settingDefs describes the known settings for the card view. Settings that
 // are not listed (added in expert mode) are shown with their key as label.
 var settingDefs = map[string]settingDef{
-	"realm":             {"Realm", "Digest realm, CN of a generated TLS certificate", ""},
-	"lan_contact":       {"LAN contact", "Contact address (host:port) for registrations at LAN trunks", applyReload},
-	"max_contacts":      {"Max. contacts", "Parallel registrations per user (1 = last registration wins), overridden per subscriber", ""},
-	"voicemail_number":  {"Voicemail number", "Number every user dials to reach the own voicemail box", ""},
-	"voicemail_timeout": {"Voicemail timeout", "Ring time in seconds of internal calls before they go to voicemail", ""},
-	tlsSettingKey:       {"TLS certificate", "Certificate and private key of kamailio", applyRestart},
+	"realm":             {"Realm", "Digest realm, CN of a generated TLS certificate", "", nil},
+	"lan_contact":       {"LAN contact", "Contact address (host:port) for registrations at LAN trunks", applyReload, nil},
+	"max_contacts":      {"Max. contacts", "Parallel registrations per user (1 = last registration wins), overridden per subscriber", "", nil},
+	"voicemail_number":  {"Voicemail number", "Number every user dials to reach the own voicemail box", "", nil},
+	"voicemail_timeout": {"Voicemail timeout", "Ring time in seconds of internal calls before they go to voicemail", "", nil},
+	tlsSettingKey:       {"TLS certificate", "Certificate and private key of kamailio", applyRestart, nil},
+	tlsPQCKey: {"Post-quantum TLS", "Key exchange of SIP over TLS (port 5061), towards phones and TLS trunks. It also protects the SRTP keys (SDES) in the SIP messages.", applyRestart,
+		pqcOptions("Use it for devices that fail to connect otherwise.",
+			"Phones without ML-KEM and TLS 1.3 can no longer register, TLS trunks without it become unreachable.")},
+	dtlsPQCKey: {"Post-quantum DTLS-SRTP", "Key exchange of DTLS-SRTP for trunk calls, voicemail, announcements and the echo test. A change is used by the next call. Internal calls are encrypted between the phones and not affected.", "",
+		pqcOptions("Use it for phones without audio on DTLS calls.",
+			"DTLS calls of phones without ML-KEM and DTLS 1.3 have no audio.")},
 }
 
 func settingApply(key string) string { return settingDefs[key].Apply }
@@ -208,13 +242,15 @@ type SettingView struct {
 	Apply       string    `json:"apply"`
 	Cert        *CertInfo `json:"cert,omitempty"`
 	Error       string    `json:"error,omitempty"` // value cannot be read
+
+	Options []settingOption `json:"options,omitempty"`
 }
 
 func compactBase64(v string) string { return strings.Join(strings.Fields(v), "") }
 
 func newSettingView(id int, key, format, value string) SettingView {
 	def := settingDefs[key]
-	v := SettingView{ID: id, Key: key, Format: format, Label: def.Label, Description: def.Description, Apply: def.Apply}
+	v := SettingView{ID: id, Key: key, Format: format, Label: def.Label, Description: def.Description, Apply: def.Apply, Options: def.Options}
 	if v.Label == "" {
 		v.Label = key
 	}
@@ -257,6 +293,9 @@ func newSettingView(id int, key, format, value string) SettingView {
 		}
 	default:
 		v.Value = &value
+		if _, err := checkOption(key, value); err != nil {
+			v.Error = fmt.Sprintf("%v, %q is used", err, def.Options[0].Value)
+		}
 	}
 	return v
 }
@@ -381,6 +420,9 @@ func (s *server) setSetting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	value, err := settingValue(format, in)
+	if err == nil {
+		value, err = checkOption(key, value)
+	}
 	if err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, err)
 		return
@@ -402,7 +444,7 @@ func (s *server) setSetting(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	out := map[string]any{"setting": view}
-	if key == tlsSettingKey {
+	if key == tlsSettingKey || key == tlsPQCKey {
 		if _, err := s.tls.ensure(r.Context()); err != nil {
 			log.Printf("TLS certificate: %v", err)
 			out["warning"] = "TLS certificate: " + err.Error()

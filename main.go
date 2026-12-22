@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"time"
 
@@ -30,7 +31,8 @@ environment:
   ADMIN_LISTEN         listen address (default 0.0.0.0:8080)
   DBURL                postgres://user:password@host:port/db (required)
   KAMAILIO_RPC_SOCKET  jsonrpcs socket of kamailio (default /var/run/kamailio/kamailio_rpc.sock)
-  KAMAILIO_TLS_PEM     TLS certificate file for kamailio (default /tls/kamailio.pem)
+  KAMAILIO_TLS_PEM     TLS certificate file for kamailio (default /tls/kamailio.pem),
+                       openssl.cnf (setting tls_pqc) is written next to it
   KAMAILIO_CONTAINER   container restarted through the docker API (default kamailio)
   DOCKER_SOCKET        docker API socket, optional (default /var/run/docker.sock)
   RTPENGINE_NG         ng control address of rtpengine for the media counters of
@@ -332,10 +334,11 @@ func main() {
 	defer pool.Close()
 
 	db := &DB{pool: pool}
+	pemPath := env("KAMAILIO_TLS_PEM", "/tls/kamailio.pem")
 	s := &server{
 		db:      db,
 		pending: newPending(),
-		tls:     &TLSCert{db: db, pemPath: env("KAMAILIO_TLS_PEM", "/tls/kamailio.pem")},
+		tls:     &TLSCert{db: db, pemPath: pemPath, confPath: filepath.Join(filepath.Dir(pemPath), "openssl.cnf")},
 		kam: newKamailio(
 			env("KAMAILIO_RPC_SOCKET", "/var/run/kamailio/kamailio_rpc.sock"),
 			env("DOCKER_SOCKET", "/var/run/docker.sock"),
@@ -360,10 +363,13 @@ func main() {
 		go s.siplog.listen(s.siplogAddr, socks)
 	}
 
-	// the PEM file is only written when the certificate changes: if that was
-	// after the start of kamailio, it still uses the old one
+	// the files are only written when their setting changes: if that was after
+	// the start of kamailio, it still uses the old ones
 	if fi, err := os.Stat(s.tls.pemPath); err == nil {
 		s.pending.mark(tlsSettingKey, fi.ModTime())
+	}
+	if fi, err := os.Stat(s.tls.confPath); err == nil {
+		s.pending.mark(tlsPQCKey, fi.ModTime())
 	}
 	s.tls.written = func(at time.Time) { s.pending.mark(tlsSettingKey, at) }
 

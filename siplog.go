@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -297,9 +298,32 @@ func (k *kamSockets) find(ip net.IP, port int) *kamSocket {
 	return match
 }
 
+// SRTP keys of SDES (RFC 4568): a=crypto:1 <suite> inline:<key||salt>|<lifetime>|<MKI>,
+// several keys are separated by ";"
+var (
+	cryptoLine = regexp.MustCompile(`(?mi)^a=crypto:.*$`)
+	inlineKey  = regexp.MustCompile(`(?i)(inline:)([^|;\s]+)`)
+)
+
+// hideSRTPKeys replaces the SRTP keys in a SIP message: the log is served
+// without encryption or login. Length and padding stay visible, phones are
+// picky about them.
+func hideSRTPKeys(msg string) string {
+	return cryptoLine.ReplaceAllStringFunc(msg, func(line string) string {
+		return inlineKey.ReplaceAllStringFunc(line, func(m string) string {
+			key := m[len("inline:"):]
+			pad := "no padding"
+			if n := len(key) - len(strings.TrimRight(key, "=")); n > 0 {
+				pad = "padding " + strings.Repeat("=", n)
+			}
+			return fmt.Sprintf("%s[key hidden, %d chars, %s]", m[:len("inline:")], len(key), pad)
+		})
+	})
+}
+
 // message turns a HEP packet into a log entry
 func (k *kamSockets) message(p *hepPacket, recv time.Time) *sipMsg {
-	m := &sipMsg{Dir: "in", raw: string(p.payload), Size: len(p.payload), recv: recv}
+	m := &sipMsg{Dir: "in", raw: hideSRTPKeys(string(p.payload)), Size: len(p.payload), recv: recv}
 	if p.tsSec != 0 {
 		m.TS = int64(p.tsSec)*1e6 + int64(p.tsUsec)
 	} else {

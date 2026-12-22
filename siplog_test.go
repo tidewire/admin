@@ -237,3 +237,29 @@ func TestSipLogSince(t *testing.T) {
 		t.Errorf("event id %q %d %v", b, id, ok)
 	}
 }
+
+func TestHideSRTPKeys(t *testing.T) {
+	k128 := strings.Repeat("k", 40)
+	k256 := strings.Repeat("K", 62) + "=="
+	msg := "INVITE sip:1@h SIP/2.0\r\nX-Note: inline:kept\r\n\r\nv=0\r\n" +
+		"a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:" + k128 + "|2^20|1:4\r\n" +
+		"a=crypto:2 AES_256_CM_HMAC_SHA1_80 inline:" + k256 + "\r\n" +
+		"a=crypto:3 AES_CM_128_HMAC_SHA1_32 inline:" + k128 + "|2^20|1:4;inline:" + k128 + "|2^20|2:4\r\n" +
+		"a=sendrecv\r\n"
+	want := "INVITE sip:1@h SIP/2.0\r\nX-Note: inline:kept\r\n\r\nv=0\r\n" +
+		"a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:[key hidden, 40 chars, no padding]|2^20|1:4\r\n" +
+		"a=crypto:2 AES_256_CM_HMAC_SHA1_80 inline:[key hidden, 64 chars, padding ==]\r\n" +
+		"a=crypto:3 AES_CM_128_HMAC_SHA1_32 inline:[key hidden, 40 chars, no padding]|2^20|1:4;inline:[key hidden, 40 chars, no padding]|2^20|2:4\r\n" +
+		"a=sendrecv\r\n"
+	if got := hideSRTPKeys(msg); got != want {
+		t.Errorf("got\n%s", got)
+	}
+	if got := hideSRTPKeys(testInvite); got != testInvite {
+		t.Errorf("message without a=crypto changed:\n%s", got)
+	}
+	m := testSockets().message(&hepPacket{ipProto: 17, src: net.ParseIP("192.168.21.50"), sport: 5060,
+		dst: net.ParseIP("192.168.21.12"), dport: 5060, payload: []byte(msg)}, time.Now())
+	if strings.Contains(m.raw, k128) || strings.Contains(m.raw, k256) || m.Size != len(msg) {
+		t.Errorf("stored message: size %d, raw\n%s", m.Size, m.raw)
+	}
+}

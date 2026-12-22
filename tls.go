@@ -131,18 +131,22 @@ func (c *Certificate) String() string {
 
 // TLSCert keeps the kamailio certificate in the database and its PEM file in sync
 type TLSCert struct {
-	db      *DB
-	pemPath string
-	written func(time.Time) // called after the PEM file changed
-	mu      sync.Mutex
+	db       *DB
+	pemPath  string
+	confPath string          // OpenSSL configuration (setting tls_pqc), empty: not written
+	written  func(time.Time) // called after the PEM file changed
+	mu       sync.Mutex
 }
 
 // ensure creates a self-signed certificate when the setting is missing and
-// writes the certificate as PEM for kamailio
+// writes the certificate as PEM and the OpenSSL configuration for kamailio
 func (t *TLSCert) ensure(ctx context.Context) (*Certificate, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	if err := t.ensureConf(ctx); err != nil {
+		return nil, err
+	}
 	format, value, err := t.db.setting(ctx, tlsSettingKey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if err := t.create(ctx); err != nil {
