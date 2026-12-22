@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -188,7 +190,8 @@ func (r *RTPEngine) command(msg map[string]any) (map[string]any, error) {
 	}
 }
 
-// LegStats are the media counters of one party of a call in rtpengine
+// LegStats are the media counters and the transport of one party of a call in
+// rtpengine
 type LegStats struct {
 	Tag      string `json:"tag"`
 	Endpoint string `json:"endpoint,omitempty"` // address the media comes from
@@ -196,6 +199,11 @@ type LegStats struct {
 	Bytes    int64  `json:"bytes"`
 	Errors   int64  `json:"errors"`
 	LastPkt  int64  `json:"lastPacket,omitempty"` // unix time
+
+	// what rtpengine uses towards this party, also after a re-INVITE
+	proto  string // RTP/AVP, RTP/SAVP, ...; empty = not known
+	crypto string // SDES, DTLS-SRTP, SRTP or empty
+	suite  string // SRTP crypto suite, known once the call is answered
 }
 
 // query returns the media counters per tag (party) of a call
@@ -234,6 +242,11 @@ func parseQuery(d map[string]any) map[string]*LegStats {
 				continue
 			}
 			s, _ := streams[0].(map[string]any)
+			if ls.proto == "" {
+				ls.proto, _ = m["protocol"].(string)
+				ls.suite, _ = s["crypto suite"].(string)
+				ls.crypto = mediaCrypto(m, ls)
+			}
 			if st, ok := s["stats"].(map[string]any); ok {
 				ls.Packets += bint(st["packets"])
 				ls.Bytes += bint(st["bytes"])
@@ -252,4 +265,19 @@ func parseQuery(d map[string]any) map[string]*LegStats {
 		out[tag] = ls
 	}
 	return out
+}
+
+// mediaCrypto tells how a media of rtpengine is encrypted. With both flags set
+// rtpengine uses DTLS.
+func mediaCrypto(m map[string]any, ls *LegStats) string {
+	flags, _ := m["flags"].([]any)
+	switch {
+	case slices.Contains(flags, any("DTLS-SRTP")):
+		return "DTLS-SRTP"
+	case slices.Contains(flags, any("SDES")):
+		return "SDES"
+	case ls.suite != "" || strings.Contains(ls.proto, "SAVP"):
+		return "SRTP"
+	}
+	return ""
 }

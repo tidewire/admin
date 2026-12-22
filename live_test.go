@@ -95,3 +95,46 @@ func TestURIParts(t *testing.T) {
 		}
 	}
 }
+
+// SRTP between phone and rtpengine, plain RTP to the trunk: the legs show what
+// rtpengine uses, not the SDP of the other side
+func TestBuildLiveSRTPLegs(t *testing.T) {
+	var d []dlgInfo
+	mk := func(id, dir, offer, answer string) {
+		vars, _ := json.Marshal([]map[string]string{{"tdir": dir}, {"sdp_o": offer}, {"sdp_a": answer}})
+		raw := `[{"call-id":"` + id + `","state":4,"caller":{"tag":"a"},"callee":{"tag":"b"},"context":{"variables":` + string(vars) + `}}]`
+		var one []dlgInfo
+		if err := json.Unmarshal([]byte(raw), &one); err != nil {
+			t.Fatal(err)
+		}
+		d = append(d, one...)
+	}
+	mk("out1", "out", oneLine, plainFS)
+	mk("out2", "out", twoLines, plainFS)
+	mk("ringing", "out", oneLine, "")
+	mk("held", "in", plainFS, plainFS) // SRTP since the phone's re-INVITE
+	mk("both", "out", oneLine, plainFS)
+	mk("noquery", "out", oneLine, plainFS)
+	const suite = "AES_256_CM_HMAC_SHA1_80"
+	srtp, plain := &LegStats{proto: "RTP/AVP", crypto: "SDES", suite: suite}, &LegStats{proto: "RTP/AVP"}
+	live := buildLive(&liveSources{dialogs: d, rtp: map[string]map[string]*LegStats{
+		"out1": {"a": srtp, "b": plain}, "out2": {"a": srtp, "b": plain}, "ringing": {"a": srtp},
+		"held": {"a": plain, "b": srtp}, "both": {"a": srtp, "b": srtp},
+	}}, time.Unix(1, 0))
+	want := map[string][2]string{"out1": {"SDES", ""}, "out2": {"SDES", ""}, "ringing": {"SDES", ""},
+		"held": {"", "SDES"}, "both": {"SDES", "SDES"}, "noquery": {"", ""}}
+	for _, c := range live.Calls {
+		got := [2]string{}
+		for i, l := range c.Media.Legs {
+			if l.SDP != nil {
+				got[i] = l.SDP.Crypto
+			}
+		}
+		if got != want[c.CallID] || c.Media.Encrypted != (c.CallID == "both") {
+			t.Errorf("%s: legs %q encrypted %v", c.CallID, got, c.Media.Encrypted)
+		}
+	}
+	if len(live.Calls) != 6 || live.Summary.Encrypted != 1 {
+		t.Errorf("summary %+v", live.Summary)
+	}
+}

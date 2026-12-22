@@ -179,7 +179,7 @@
         <div class="leg-head">${esc(party.label)} <span class="leg-dir">${m.direction !== 'sendrecv' ? esc(m.direction) : ''}</span></div>
         <div class="leg-addr" title="RTP address from the SDP">${esc(m.addr)}:${m.port}</div>
         <div class="leg-tags">
-          <span class="sec ${enc ? 'on' : 'off'}" title="${esc(m.proto)}">${svgIcon(enc ? 'lock' : 'unlock', 12)}${enc ? esc(m.crypto) : 'RTP'}</span>
+          <span class="sec ${enc ? 'on' : 'off'}" title="${esc(m.suite || m.proto)}">${svgIcon(enc ? 'lock' : 'unlock', 12)}${enc ? esc(m.crypto) : 'RTP'}</span>
           <span class="proto">${esc(m.proto)}</span>
         </div>
         <div class="codecs">${codecs || '<span class="muted">no codec</span>'}</div>

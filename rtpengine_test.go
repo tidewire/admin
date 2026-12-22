@@ -75,3 +75,31 @@ func TestRTPEngineQuery(t *testing.T) {
 		t.Error("disabled: no error")
 	}
 }
+
+func TestParseQueryCrypto(t *testing.T) {
+	leg := func(proto, suite string, flags ...any) any {
+		st := map[string]any{"stats": map[string]any{"packets": int64(1)}}
+		if suite != "" {
+			st["crypto suite"] = suite
+		}
+		return map[string]any{"medias": []any{map[string]any{"protocol": proto, "flags": flags, "streams": []any{st}}}}
+	}
+	st := parseQuery(map[string]any{"tags": map[string]any{
+		"plain":   leg("RTP/AVP", "", "initialized"),
+		"ringing": leg("RTP/AVP", "", "SDES"),
+		"sdes":    leg("RTP/SAVP", "AES_256_CM_HMAC_SHA1_80", "SDES", "legacy OSRTP"),
+		"dtls":    leg("RTP/AVP", "AEAD_AES_256_GCM", "SDES", "DTLS-SRTP"),
+		"empty":   map[string]any{"medias": []any{}},
+	}})
+	for tag, want := range map[string][3]string{
+		"plain":   {"RTP/AVP", "", ""},
+		"ringing": {"RTP/AVP", "SDES", ""},
+		"sdes":    {"RTP/SAVP", "SDES", "AES_256_CM_HMAC_SHA1_80"},
+		"dtls":    {"RTP/AVP", "DTLS-SRTP", "AEAD_AES_256_GCM"},
+		"empty":   {},
+	} {
+		if s := st[tag]; [3]string{s.proto, s.crypto, s.suite} != want {
+			t.Errorf("%s: %+v", tag, s)
+		}
+	}
+}

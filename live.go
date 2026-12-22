@@ -545,12 +545,19 @@ func buildLive(src *liveSources, now time.Time) *Live {
 		}
 
 		// media: offer of the caller, answer of the callee
-		offer, answer := parseSDP(v["sdp_o"]), parseSDP(v["sdp_a"])
+		offer, answer := matchMedia(v["sdp_o"], v["sdp_a"])
 		stats := src.rtp[d.CallID]
 		legs := []CallLeg{{Side: "caller", SDP: offer}, {Side: "callee", SDP: answer}}
 		if stats != nil {
 			legs[0].Stats = stats[d.Caller.Tag]
 			legs[1].Stats = stats[d.Callee.Tag]
+		}
+		// relayed calls: SRTP may end at rtpengine, the SDP of the other side
+		// does not tell what this side uses
+		for _, l := range legs {
+			if l.SDP != nil && l.Stats != nil && l.Stats.proto != "" {
+				l.SDP.Proto, l.SDP.Crypto, l.SDP.Suite = l.Stats.proto, l.Stats.crypto, l.Stats.suite
+			}
 		}
 		c.Media.Legs = legs
 		if answer != nil && len(answer.Codecs) > 0 {
@@ -558,7 +565,8 @@ func buildLive(src *liveSources, now time.Time) *Live {
 		} else if offer != nil && len(offer.Codecs) > 0 {
 			c.Media.Codec = offer.Codecs[0]
 		}
-		c.Media.Encrypted = offer.Encrypted() && (answer == nil || answer.Encrypted())
+		// without an answer the other side of a relayed call is not known yet
+		c.Media.Encrypted = offer.Encrypted() && (answer.Encrypted() || answer == nil && c.Media.Path != "rtpengine")
 		for _, m := range []*SDPMedia{offer, answer} {
 			if m != nil && m.Direction != "sendrecv" {
 				c.Media.Hold = true

@@ -398,6 +398,7 @@
         r.enabled !== 'true' ? badge('disabled', 'warn') : '',
         r.register !== 'true' ? badge('no registration') : registered(r) ? badge('registered', 'on') : badge('not registered', 'warn'),
         r.lan === 'true' ? badge('LAN') : '',
+        r.srtp === 'true' ? badge('SRTP') : '',
         r.enabled === 'true' && r.keepalive_up === 'false' ? badge('unreachable', 'warn') : '',
         parsePgArray(r.inbound_src).length ? badge('inbound') : '',
       ];
@@ -448,6 +449,8 @@
       { title: 'Incoming calls', fields: [
         { col: 'inbound_src', label: 'Accepted source networks', kind: 'list', wide: true, placeholder: 'add network, e.g. 198.51.100.0/24', help: 'Calls from these networks ring the members of the groups of this trunk. A registered trunk is also recognised without them, when it calls its registration contact from its proxy address' },
         { col: 'ring_timeout', label: 'Ring timeout (seconds)', kind: 'number', min: 1 },
+      ] },
+      { title: 'Network and media', fields: [
         { col: 'lan', label: 'Trunk on the LAN', kind: 'switch', help: 'Use the LAN address of kamailio (setting LAN contact) instead of the external IP' },
         { col: 'srtp', label: 'SRTP on the trunk', kind: 'switch', help: 'Pass the SRTP offer of the phone on to the trunk. Off: plain RTP towards the trunk, the phone can still use SRTP up to rtpengine' },
       ] },
